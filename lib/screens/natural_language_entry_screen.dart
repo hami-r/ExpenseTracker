@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../services/entry_engine.dart';
+import '../services/speech_language.dart';
 import '../widgets/ai_consent_dialog.dart';
 import '../widgets/entry_engine_picker.dart';
 import '../database/services/ai_service.dart';
@@ -40,6 +41,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
   bool _isStoppingListening = false;
   bool _isProcessing = false;
   EntryEngine _engine = EntryEngine.offline;
+  SpeechLanguage _language = SpeechLanguage.english;
   bool _speechEnabled = false;
   int? _activeSpeechSessionId;
   String _committedTranscript = '';
@@ -67,6 +69,9 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     _initSpeech();
     EntryEngine.load().then((engine) {
       if (mounted) setState(() => _engine = engine);
+    });
+    SpeechLanguage.load().then((language) {
+      if (mounted) setState(() => _language = language);
     });
   }
 
@@ -239,13 +244,26 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
         _syncMicAnimation();
         if (mounted) {
           // 12 and 13 mean the language is not on the phone.
-          final canDownload =
+          final notOnPhone =
               _engine == EntryEngine.offline && (code == 12 || code == 13);
+          // Not every phone offers Malayalam to download, but Google has it.
+          final useGoogle = notOnPhone && _language == SpeechLanguage.malayalam;
+          final canDownload = notOnPhone && !useGoogle;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(message),
-              duration: Duration(seconds: canDownload ? 10 : 4),
-              action: canDownload
+              content: Text(
+                useGoogle
+                    ? 'Malayalam speech is not on this phone. Google AI can '
+                          'understand it.'
+                    : message,
+              ),
+              duration: Duration(seconds: notOnPhone ? 10 : 4),
+              action: useGoogle
+                  ? SnackBarAction(
+                      label: 'Use Google AI',
+                      onPressed: () => _setEngine(EntryEngine.google),
+                    )
+                  : canDownload
                   ? SnackBarAction(
                       label: 'Download',
                       onPressed: _downloadOfflineSpeech,
@@ -256,6 +274,12 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
         }
         break;
     }
+  }
+
+  void _setEngine(EntryEngine engine) {
+    if (!mounted) return;
+    setState(() => _engine = engine);
+    engine.save();
   }
 
   Future<void> _downloadOfflineSpeech() async {
@@ -290,14 +314,6 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     return '$left $right';
   }
 
-  String _normalizeTranscript(String value) {
-    return value
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^\w\s]'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
-
   void _syncCommittedFromInput() {
     _committedTranscript = _inputController.text.trim();
   }
@@ -316,14 +332,14 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     final chunk = _sessionTranscript.trim();
     if (chunk.isEmpty) return;
 
-    final normalizedChunk = _normalizeTranscript(chunk);
+    final normalizedChunk = normalizeSpeech(chunk);
     if (normalizedChunk.isEmpty) {
       _sessionTranscript = '';
       _updateInputFromTranscripts();
       return;
     }
 
-    final normalizedCommitted = _normalizeTranscript(_committedTranscript);
+    final normalizedCommitted = normalizeSpeech(_committedTranscript);
 
     if (_committedTranscript.isEmpty) {
       _committedTranscript = chunk;
@@ -344,7 +360,8 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     }
     if (!await _ensureMicrophonePermission()) return;
     if (!mounted) return;
-    final locale = Localizations.maybeLocaleOf(context)?.toLanguageTag();
+    final locale =
+        _language.tag ?? Localizations.maybeLocaleOf(context)?.toLanguageTag();
     if (mounted) {
       setState(() {
         _isStartingListening = true;
@@ -606,12 +623,29 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
                           value: _engine,
                           onChanged: _isProcessing || _isActivelyListening
                               ? null
-                              : (engine) {
-                                  setState(() => _engine = engine);
-                                  engine.save();
-                                },
+                              : _setEngine,
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            const Text('I speak'),
+                            for (final language in SpeechLanguage.values) ...[
+                              const SizedBox(width: 8),
+                              ChoiceChip(
+                                label: Text(language.label),
+                                selected: _language == language,
+                                onSelected:
+                                    _isProcessing || _isActivelyListening
+                                    ? null
+                                    : (_) {
+                                        setState(() => _language = language);
+                                        language.save();
+                                      },
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
                         Expanded(child: _buildInputSection(isDark)),
                         if (_interpretedAmount != null)
                           _buildInterpretationSection(isDark, primaryColor),

@@ -38,6 +38,30 @@ void main() {
     expect(body['generationConfig'], {'responseMimeType': 'application/json'});
   });
 
+  test('a busy answer is tried once more', () async {
+    Future<(int, int)> run(List<int> statuses) async {
+      final bodies = <String>[];
+      final client = GeminiRequestClient(
+        retryDelay: Duration.zero,
+        inner: MockClient((request) async {
+          bodies.add(request.body);
+          return http.Response('{}', statuses[bodies.length - 1]);
+        }),
+      );
+      final response = await client.post(
+        Uri.parse('https://example.com'),
+        headers: {'x-test': 'a'},
+        body: '{"a":1}',
+      );
+      expect(bodies.toSet(), {'{"a":1,"store":false}'});
+      return (response.statusCode, bodies.length);
+    }
+
+    expect(await run([503, 200]), (200, 2));
+    expect(await run([503, 503]), (503, 2));
+    expect(await run([429]), (429, 1));
+  });
+
   test('a thinking level keeps the other settings', () async {
     final body = await sentBody('LOW');
     expect(body['generationConfig'], {

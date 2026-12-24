@@ -396,6 +396,7 @@ Rules:
 11. Every split item must use the best matching available category ID for that item.
 12. If the user mentions multiple items with different categories, classify each split item separately instead of reusing the parent category for all items unless that is clearly correct.
 13. Return IDs only for categories and payment methods. Do not output category names inside split items.
+14. The input may be in Malayalam, in Malayalam typed with English letters, or mixed with English, and numbers may be spoken as words. Write "note" and every item "name" in English, and spell shop names in English letters.
 
 Respond ONLY with a valid JSON object:
 {"amount": number, "category_id": number, "payment_method_id": number, "note": string, "date": string, "is_split": boolean, "split_items": [{"name": string, "amount": number, "category_id": number}]}
