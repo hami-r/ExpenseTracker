@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../utils/amount_format.dart';
 import '../widgets/custom_date_picker.dart';
 import '../models/receivable.dart';
 import '../database/services/receivable_service.dart';
@@ -41,9 +42,7 @@ class _EditLentDetailsScreenState extends State<EditLentDetailsScreen> {
         if (mounted) {
           setState(() {
             _receivable = receivable;
-            _amountController.text = receivable.principalAmount.toStringAsFixed(
-              0,
-            );
+            _amountController.text = amountToInput(receivable.principalAmount);
             _recipientController.text = receivable.recipientName;
             _interestController.text = receivable.interestRate.toStringAsFixed(
               2,
@@ -327,7 +326,9 @@ class _EditLentDetailsScreenState extends State<EditLentDetailsScreen> {
                         : const Color(0xFFe2e8f0),
                   ),
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 textAlign: TextAlign.center,
               ),
             ),

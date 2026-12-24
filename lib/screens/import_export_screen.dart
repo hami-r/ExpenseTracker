@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../database/services/data_management_service.dart';
+import '../providers/chat_provider.dart';
 import 'export_report_screen.dart';
+import 'splash_screen.dart';
 
 class ImportExportScreen extends StatefulWidget {
   const ImportExportScreen({super.key});
@@ -124,19 +127,27 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await _dataManagementService.restoreBackup();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Restore successful. Please restart the app.'),
-          ),
+      final restored = await _dataManagementService.restoreBackup();
+      if (restored && mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Restore successful')));
+        // Start over so every screen reloads from the restored data.
+        context.read<ChatProvider>().clearChat();
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const SplashScreen()),
+          (_) => false,
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Restore failed: $e'),
+            content: Text(
+              e is FormatException
+                  ? '${e.message}. Your data was not changed.'
+                  : 'Restore failed: $e',
+            ),
             backgroundColor: Colors.red,
           ),
         );

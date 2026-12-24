@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../utils/amount_format.dart';
 import '../widgets/custom_date_picker.dart';
 
 import '../database/services/iou_service.dart';
@@ -38,7 +39,7 @@ class _EditIOUDetailsScreenState extends State<EditIOUDetailsScreen> {
       if (iou != null) {
         setState(() {
           _iou = iou;
-          _amountController.text = iou.amount.toStringAsFixed(0);
+          _amountController.text = amountToInput(iou.amount);
           _personController.text = iou.creditorName;
           _repaymentDate = iou.dueDate ?? DateTime.now();
         });
@@ -311,7 +312,9 @@ class _EditIOUDetailsScreenState extends State<EditIOUDetailsScreen> {
                   contentPadding: EdgeInsets.zero,
                   isDense: true,
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                 ],

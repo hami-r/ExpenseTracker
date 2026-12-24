@@ -1,15 +1,41 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:google_generative_ai/google_generative_ai.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../services/category_service.dart';
 import '../services/payment_method_service.dart';
 import '../services/ai_history_service.dart';
+import '../services/transaction_service.dart';
+import '../../services/ai_consent_service.dart';
+import '../../services/api_key_store.dart';
+import '../../services/expense_guesser.dart';
+import '../../services/gemini_request_client.dart';
+import '../../services/offline_expense_reader.dart';
+import '../../services/receipt_text_service.dart';
+import '../../utils/receipt_split.dart';
 import '../../models/ai_history.dart';
 import '../../models/category.dart';
 import '../../models/payment_method.dart';
 
+/// A problem with a message that can be shown as it is.
+class AiException implements Exception {
+  final String message;
+
+  const AiException(this.message);
+
+  @override
+  String toString() => message;
+}
+
 class AIService {
+  // Entries need a quick answer. The therapist needs a well-thought-out one.
+  static const _entryModel = 'gemini-3.5-flash-lite';
+  static const _chatModel = 'gemini-4-hydrogen';
+  static final _entryClient = GeminiRequestClient();
+  static final _chatClient = GeminiRequestClient(thinkingLevel: 'LOW');
+  static const _entryTimeout = Duration(seconds: 30);
+  static const _chatTimeout = Duration(seconds: 90);
+
   final CategoryService _categoryService;
   final PaymentMethodService _paymentMethodService;
   final AIHistoryService _historyService = AIHistoryService();
@@ -127,9 +153,10 @@ class AIService {
   Map<String, dynamic> _normalizeParsedExpense(
     Map<String, dynamic> parsedData,
     List<Category> categories,
-    List<PaymentMethod> paymentMethods,
-  ) {
-    final splitItems = _normalizeSplitItems(
+    List<PaymentMethod> paymentMethods, {
+    bool keepTotal = false,
+  }) {
+    var splitItems = _normalizeSplitItems(
       parsedData['split_items'],
       categories,
     );
@@ -142,7 +169,7 @@ class AIService {
     final isSplit = _toBool(parsedData['is_split']) || hasMultipleSplitItems;
 
     double amount = _toDouble(parsedData['amount']) ?? 0.0;
-    if (isSplit && splitTotal > 0) {
+    if (isSplit && splitTotal > 0 && !(keepTotal && amount > 0)) {
       if (amount <= 0 || (amount - splitTotal).abs() > 0.01) {
         amount = splitTotal;
       }
@@ -161,6 +188,15 @@ class AIService {
               )
             : null) ??
         (categories.isNotEmpty ? categories.first : null);
+
+    if (isSplit && keepTotal && amount > 0) {
+      splitItems = fitItemsToTotal(
+        splitItems,
+        amount,
+        categoryId: category?.categoryId,
+        categoryName: category?.name,
+      );
+    }
 
     final paymentMethod =
         _findPaymentMethodById(
@@ -190,33 +226,119 @@ class AIService {
     };
   }
 
+  static String _describeError(Object error) {
+    if (error is AiException) return error.message;
+    if (error is TimeoutException) {
+      return 'Google took too long to answer. Try again in a moment.';
+    }
+    final text = error.toString();
+    final lower = text.toLowerCase();
+    if (error is InvalidApiKey || lower.contains('api key')) {
+      return 'Google rejected the API key. Check it in AI Configuration.';
+    }
+    if (lower.contains('quota') || lower.contains('resource_exhausted')) {
+      return 'The limit for your Google API key was reached. Try again later.';
+    }
+    if (error is UnsupportedUserLocation) {
+      return 'Google does not offer Gemini in your region.';
+    }
+    if (lower.contains('socketexception') ||
+        lower.contains('clientexception') ||
+        lower.contains('failed host lookup')) {
+      return 'Could not reach Google. Check your internet connection.';
+    }
+    if (lower.contains('overloaded') || lower.contains('unavailable')) {
+      return 'Google AI is busy. Try again in a moment.';
+    }
+    return 'Google AI could not do this: $text';
+  }
+
+  /// Sends one short request with none of the person's data. Throws an
+  /// [AiException] that says what is wrong.
+  Future<void> testConnection() async {
+    final apiKey = await _getActiveApiKey();
+    if (apiKey == null || apiKey.isEmpty) {
+      throw const AiException('Add your Gemini API key first.');
+    }
+    try {
+      await GenerativeModel(
+        model: _entryModel,
+        httpClient: _entryClient,
+        apiKey: apiKey,
+      ).generateContent([Content.text('Reply with OK')]).timeout(_entryTimeout);
+    } catch (e) {
+      throw AiException(_describeError(e));
+    }
+  }
+
+  Future<OfflineExpenseReader> _offlineReader(int userId, int profileId) async {
+    final transactions = TransactionService();
+    return OfflineExpenseReader(
+      guesser: ExpenseGuesser(
+        past: await transactions.getPastNotes(userId, profileId: profileId),
+        categories: await _categoryService.getAllCategories(userId),
+      ),
+      paymentMethods: await _paymentMethodService.getAllPaymentMethods(
+        userId,
+        profileId: profileId,
+      ),
+    );
+  }
+
+  /// Reads a sentence on the phone. Null when it has no amount.
+  Future<Map<String, dynamic>?> readTextOffline(
+    String text,
+    int userId, {
+    required int profileId,
+  }) async {
+    final reader = await _offlineReader(userId, profileId);
+    final result = reader.readSentence(text)?.toMap();
+    if (result == null) return null;
+    await _historyService.saveEntry(
+      AIHistory(
+        userId: userId,
+        profileId: profileId,
+        feature: 'voice',
+        title: text.length > 30 ? '${text.substring(0, 27)}...' : text,
+        payload: jsonEncode(result),
+        timestamp: DateTime.now(),
+      ),
+    );
+    return result;
+  }
+
+  /// Reads a receipt photo on the phone. Null when it has no text.
+  Future<Map<String, dynamic>?> readReceiptOffline(
+    String imagePath,
+    int userId, {
+    required int profileId,
+  }) async {
+    final lines = await const ReceiptTextService().read(imagePath);
+    final reader = await _offlineReader(userId, profileId);
+    final result = reader.readReceipt(lines)?.toMap();
+    if (result == null) return null;
+    await _historyService.saveEntry(
+      AIHistory(
+        userId: userId,
+        profileId: profileId,
+        feature: 'receipt',
+        title: 'Scanned Receipt: ${result['note'] ?? 'Expense'}',
+        payload: jsonEncode(result),
+        timestamp: DateTime.now(),
+      ),
+    );
+    return result;
+  }
+
+  // Every request to Gemini goes through here, so nothing can be sent without
+  // consent even if a screen forgets to ask.
   Future<String?> _getActiveApiKey() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    final activeId = prefs.getString('active_ai_key_id');
-    final keysJson = prefs.getString('ai_api_keys_list');
-
-    if (activeId != null && keysJson != null) {
-      try {
-        final List<dynamic> mappedList = jsonDecode(keysJson);
-        final activeKeyData = mappedList
-            .cast<Map<String, dynamic>>()
-            .firstWhere((k) => k['id'] == activeId, orElse: () => {});
-        if (activeKeyData.containsKey('key') &&
-            activeKeyData['key'].toString().isNotEmpty) {
-          return activeKeyData['key'] as String?;
-        }
-      } catch (e) {
-        // Fallthrough to legacy on JSON parse error
-      }
+    if (!await AiConsentService().isGranted()) {
+      throw const AiException(
+        'Sharing with Google is off. Turn it on in AI Configuration.',
+      );
     }
-
-    final legacyKey = prefs.getString('gemini_api_key');
-    if (legacyKey != null && legacyKey.isNotEmpty) {
-      return legacyKey;
-    }
-
-    return null;
+    return (await const ApiKeyStore().load()).activeKey;
   }
 
   Future<Map<String, dynamic>?> parseNaturalLanguageExpense(
@@ -226,11 +348,14 @@ class AIService {
   }) async {
     final apiKey = await _getActiveApiKey();
     if (apiKey == null || apiKey.isEmpty) {
-      throw Exception('API Key not configured. Please set it in AI Settings.');
+      throw const AiException(
+        'Add your Gemini API key in Profile > AI Configuration first.',
+      );
     }
 
     final model = GenerativeModel(
-      model: 'gemini-3-flash-preview',
+      model: _entryModel,
+      httpClient: _entryClient,
       apiKey: apiKey,
       generationConfig: GenerationConfig(responseMimeType: 'application/json'),
     );
@@ -261,7 +386,7 @@ Rules:
 1. "amount": numerical amount (double).
 2. "category_id": integer ID of the best matching category from Available Categories only.
 3. "payment_method_id": integer ID of the best matching payment method.
-4. "note": concise title/note for the transaction.
+4. "note": short title saying what was bought and where if mentioned, such as "Milk at DMart".
 5. "date": ISO 8601 date (YYYY-MM-DDTHH:mm:ss). Current date/time: ${DateTime.now().toIso8601String()}.
 6. "is_split": boolean. Set true only when the input clearly includes multiple itemized sub-expenses.
 7. "split_items": array of objects, each with "name", "amount", "category_id".
@@ -277,7 +402,9 @@ Respond ONLY with a valid JSON object:
 ''';
 
     try {
-      final response = await model.generateContent([Content.text(prompt)]);
+      final response = await model
+          .generateContent([Content.text(prompt)])
+          .timeout(_entryTimeout);
       final responseText = response.text;
       if (responseText != null) {
         final startIndex = responseText.indexOf('{');
@@ -309,7 +436,7 @@ Respond ONLY with a valid JSON object:
       }
       return null;
     } catch (e) {
-      throw Exception('Failed to communicate with AI: $e');
+      throw AiException(_describeError(e));
     }
   }
 
@@ -320,11 +447,14 @@ Respond ONLY with a valid JSON object:
   }) async {
     final apiKey = await _getActiveApiKey();
     if (apiKey == null || apiKey.isEmpty) {
-      throw Exception('API Key not configured. Please set it in AI Settings.');
+      throw const AiException(
+        'Add your Gemini API key in Profile > AI Configuration first.',
+      );
     }
 
     final model = GenerativeModel(
-      model: 'gemini-3-flash-preview',
+      model: _entryModel,
+      httpClient: _entryClient,
       apiKey: apiKey,
       generationConfig: GenerationConfig(responseMimeType: 'application/json'),
     );
@@ -350,13 +480,13 @@ Available Categories: [$categoriesStr]
 Available Payment Methods: [$methodsStr]
 
 Rules:
-1. "amount": final total on the receipt (double).
+1. "amount": the final amount paid as printed on the receipt (double), after tax and discounts. Never the subtotal.
 2. "category_id": integer ID of the best matching category from Available Categories only.
 3. "payment_method_id": integer ID of the best matching payment method.
-4. "note": concise vendor/purchase description.
+4. "note": short title saying what was bought and the shop name, such as "Groceries at DMart".
 5. "date": ISO 8601 date from the receipt. If not found, use ${DateTime.now().toIso8601String()}.
 6. "is_split": boolean. Set true only if you can confidently extract multiple purchase items.
-7. "split_items": array of objects with "name", "amount", and "category_id".
+7. "split_items": array of objects with "name", "amount", and "category_id". Include tax and other charges as their own item.
 8. If you cannot confidently extract itemized splits, return "is_split": false and "split_items": [].
 9. Use only category IDs that exist in Available Categories. Never invent IDs.
 10. For split items, assign the best matching available category ID to each line item individually.
@@ -368,10 +498,12 @@ Respond ONLY with a valid JSON object:
 ''';
 
     try {
-      final imagePart = DataPart('image/jpeg', imageBytes);
-      final response = await model.generateContent([
-        Content.multi([TextPart(prompt), imagePart]),
-      ]);
+      final imagePart = DataPart(imageMimeType(imageBytes), imageBytes);
+      final response = await model
+          .generateContent([
+            Content.multi([TextPart(prompt), imagePart]),
+          ])
+          .timeout(_entryTimeout);
       final responseText = response.text;
       if (responseText != null) {
         final startIndex = responseText.indexOf('{');
@@ -384,6 +516,7 @@ Respond ONLY with a valid JSON object:
             result,
             categories,
             paymentMethods,
+            keepTotal: true,
           );
 
           // Save to history
@@ -404,7 +537,7 @@ Respond ONLY with a valid JSON object:
       }
       return null;
     } catch (e) {
-      throw Exception('Failed to process image with AI: $e');
+      throw AiException(_describeError(e));
     }
   }
 
@@ -422,7 +555,9 @@ Respond ONLY with a valid JSON object:
   }) async {
     final apiKey = await _getActiveApiKey();
     if (apiKey == null || apiKey.isEmpty) {
-      throw Exception('API Key not configured. Please set it in AI Settings.');
+      throw const AiException(
+        'Add your Gemini API key in Profile > AI Configuration first.',
+      );
     }
 
     final systemInstruction = Content.system('''
@@ -443,7 +578,8 @@ Guidelines:
 ''');
 
     final model = GenerativeModel(
-      model: 'gemini-3-flash-preview',
+      model: _chatModel,
+      httpClient: _chatClient,
       apiKey: apiKey,
       systemInstruction: systemInstruction,
     );
@@ -456,7 +592,9 @@ Guidelines:
     final chat = model.startChat(history: geminiHistory);
 
     try {
-      final response = await chat.sendMessage(Content.text(userMessage));
+      final response = await chat
+          .sendMessage(Content.text(userMessage))
+          .timeout(_chatTimeout);
       final reply =
           response.text ?? 'I could not generate a response. Please try again.';
 
@@ -476,7 +614,7 @@ Guidelines:
 
       return reply;
     } catch (e) {
-      throw Exception('Chat failed: $e');
+      throw AiException(_describeError(e));
     }
   }
 
@@ -488,7 +626,9 @@ Guidelines:
   }) async {
     final apiKey = await _getActiveApiKey();
     if (apiKey == null || apiKey.isEmpty) {
-      throw Exception('API Key not configured. Please set it in AI Settings.');
+      throw const AiException(
+        'Add your Gemini API key in Profile > AI Configuration first.',
+      );
     }
 
     final systemInstruction = Content.system('''
@@ -508,13 +648,16 @@ Guidelines:
 ''');
 
     final model = GenerativeModel(
-      model: 'gemini-3-flash-preview',
+      model: _chatModel,
+      httpClient: _chatClient,
       apiKey: apiKey,
       systemInstruction: systemInstruction,
     );
 
     try {
-      final response = await model.generateContent([Content.text(userMessage)]);
+      final response = await model
+          .generateContent([Content.text(userMessage)])
+          .timeout(_chatTimeout);
       final reply =
           response.text ?? 'I could not generate a response. Please try again.';
 
@@ -537,7 +680,7 @@ Guidelines:
 
       return reply;
     } catch (e) {
-      throw Exception('Scoped chat failed: $e');
+      throw AiException(_describeError(e));
     }
   }
 }

@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import '../../models/budget.dart';
+import '../category_spending.dart';
 import '../database_helper.dart';
 
 class BudgetService {
@@ -88,6 +89,42 @@ class BudgetService {
           AND (year > ? OR (year = ? AND month > ?))
           $updateProfileClause
         ''', updateArgs);
+
+      // Months that were already opened have their own copy of the budgets, so
+      // a category that is new here has to be added to them too.
+      await db.rawInsert(
+        '''
+        INSERT INTO budgets (
+          user_id, profile_id, category_id, amount, month, year,
+          created_at, updated_at
+        )
+        SELECT DISTINCT b.user_id, b.profile_id, ?, ?, b.month, b.year, ?, ?
+        FROM budgets b
+        WHERE b.user_id = ?
+          AND b.profile_id IS ?
+          AND (b.year > ? OR (b.year = ? AND b.month > ?))
+          AND NOT EXISTS (
+            SELECT 1 FROM budgets x
+            WHERE x.user_id = b.user_id
+              AND x.profile_id IS b.profile_id
+              AND x.month = b.month
+              AND x.year = b.year
+              AND x.category_id = ?
+          )
+        ''',
+        [
+          budget.categoryId,
+          budget.amount,
+          DateTime.now().toIso8601String(),
+          DateTime.now().toIso8601String(),
+          budget.userId,
+          budget.profileId,
+          budget.year,
+          budget.year,
+          budget.month,
+          budget.categoryId,
+        ],
+      );
     }
   }
 
@@ -192,9 +229,8 @@ class BudgetService {
 
     final List<Map<String, dynamic>> result = await db.rawQuery('''
       SELECT category_id, SUM(amount) as total_spent
-      FROM transactions
+      FROM ($categorySpendingSql)
       WHERE user_id = ? 
-        AND parent_transaction_id IS NULL
         AND transaction_date >= ?
         AND transaction_date < ?
         $profileClause

@@ -4,6 +4,9 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import '../services/entry_engine.dart';
+import '../widgets/ai_consent_dialog.dart';
+import '../widgets/entry_engine_picker.dart';
 import '../database/services/ai_service.dart';
 import '../database/services/category_service.dart';
 import '../database/services/payment_method_service.dart';
@@ -23,6 +26,7 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
   final _userService = UserService();
   late final AIService _aiService;
   bool _isProcessing = false;
+  EntryEngine _engine = EntryEngine.offline;
 
   // Picked image state
   File? _pickedImageFile;
@@ -32,12 +36,21 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
   void initState() {
     super.initState();
     _aiService = AIService(CategoryService(), PaymentMethodService());
+    EntryEngine.load().then((engine) {
+      if (mounted) setState(() => _engine = engine);
+    });
   }
 
-  // Step 1: Pick an image and show preview — does NOT call Gemini
+  // Step 1: Pick an image and show preview — reads nothing yet
   Future<void> _pickImage(ImageSource source) async {
     final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(source: source);
+    final pickedFile = await picker.pickImage(
+      source: source,
+      // Sharp enough to read, and much quicker to send than a full photo.
+      maxWidth: 2400,
+      maxHeight: 2400,
+      imageQuality: 85,
+    );
     if (pickedFile == null) return;
 
     final bytes = await pickedFile.readAsBytes();
@@ -49,9 +62,12 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
     });
   }
 
-  // Step 2: Send image to Gemini when user confirms
+  // Step 2: Read the image, on the phone or with Gemini
   Future<void> _processImage() async {
     if (_pickedImageBytes == null) return;
+    final useGoogle = _engine == EntryEngine.google;
+    if (useGoogle && !await ensureAiConsent(context)) return;
+    if (!mounted) return;
 
     final user = await _userService.getCurrentUser();
     if (user == null || user.userId == null) {
@@ -67,14 +83,30 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
     try {
       if (!mounted) return;
       final profileId = context.read<ProfileProvider>().activeProfileId;
-      final parsedData = await _aiService.parseImageToExpense(
-        _pickedImageBytes!,
-        user.userId!,
-        profileId: profileId,
-      );
+      final parsedData = useGoogle
+          ? await _aiService.parseImageToExpense(
+              _pickedImageBytes!,
+              user.userId!,
+              profileId: profileId,
+            )
+          : await _aiService.readReceiptOffline(
+              _pickedImageFile!.path,
+              user.userId!,
+              profileId: profileId,
+            );
       if (!mounted) return;
 
       if (parsedData != null) {
+        if (parsedData['check_amount'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              duration: Duration(seconds: 6),
+              content: Text(
+                'Check the amount. The ₹ sign may have been read as a 7.',
+              ),
+            ),
+          );
+        }
         final saved = await Navigator.push<bool>(
           context,
           MaterialPageRoute(
@@ -108,9 +140,7 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
@@ -198,7 +228,17 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
                           ),
                         ),
 
-                        const SizedBox(height: 32),
+                        const SizedBox(height: 16),
+                        EntryEnginePicker(
+                          value: _engine,
+                          onChanged: _isProcessing
+                              ? null
+                              : (engine) {
+                                  setState(() => _engine = engine);
+                                  engine.save();
+                                },
+                        ),
+                        const SizedBox(height: 16),
 
                         // Image Preview Card or Upload Prompt
                         Expanded(
@@ -310,90 +350,99 @@ class _ScanReceiptScreenState extends State<ScanReceiptScreen> {
 
   // Empty state — upload prompt
   Widget _buildUploadPrompt(bool isDark, Color primary) {
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 88,
-            height: 88,
-            decoration: BoxDecoration(
-              color: primary.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: primary.withValues(alpha: 0.18),
-                  blurRadius: 28,
-                  offset: const Offset(0, 12),
+    // Scrolls when the screen is too short for all of it.
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 88,
+              height: 88,
+              decoration: BoxDecoration(
+                color: primary.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: primary.withValues(alpha: 0.18),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: Icon(Icons.receipt_long_rounded, size: 42, color: primary),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              'Choose how you want to add the receipt',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _engine == EntryEngine.offline
+                  ? 'Finds the total, shop, date and category.'
+                  : 'Finds the total, shop, date, category and each item.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.5,
+                color: isDark ? Colors.white54 : const Color(0xFF64748B),
+              ),
+            ),
+            const SizedBox(height: 28),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildSourceCard(
+                    icon: Icons.camera_alt_rounded,
+                    title: 'Use Camera',
+                    subtitle: 'Capture receipt now',
+                    primary: primary,
+                    isDark: isDark,
+                    onTap: () => _pickImage(ImageSource.camera),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: _buildSourceCard(
+                    icon: Icons.image_rounded,
+                    title: 'Open Gallery',
+                    subtitle: 'Pick an existing photo',
+                    primary: primary,
+                    isDark: isDark,
+                    onTap: () => _pickImage(ImageSource.gallery),
+                  ),
                 ),
               ],
             ),
-            child: Icon(Icons.receipt_long_rounded, size: 42, color: primary),
-          ),
-          const SizedBox(height: 24),
-          Text(
-            'Choose how you want to add the receipt',
-            textAlign: TextAlign.center,
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 14, color: primary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    _engine == EntryEngine.offline
+                        ? 'Read on your phone. The photo is not sent anywhere.'
+                        : 'Read by Google AI. The photo is sent to Google.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? Colors.white38 : Colors.black45,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Snap a fresh photo or upload one from your gallery. We will extract amount, date, category, and split items for you.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.5,
-              color: isDark ? Colors.white54 : const Color(0xFF64748B),
-            ),
-          ),
-          const SizedBox(height: 28),
-          Row(
-            children: [
-              Expanded(
-                child: _buildSourceCard(
-                  icon: Icons.camera_alt_rounded,
-                  title: 'Use Camera',
-                  subtitle: 'Capture receipt now',
-                  primary: primary,
-                  isDark: isDark,
-                  onTap: () => _pickImage(ImageSource.camera),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: _buildSourceCard(
-                  icon: Icons.image_rounded,
-                  title: 'Open Gallery',
-                  subtitle: 'Pick an existing photo',
-                  primary: primary,
-                  isDark: isDark,
-                  onTap: () => _pickImage(ImageSource.gallery),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.auto_awesome_rounded, size: 14, color: primary),
-              const SizedBox(width: 6),
-              Text(
-                'AI powered receipt parser',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white38 : Colors.black45,
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

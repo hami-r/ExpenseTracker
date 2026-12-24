@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import '../utils/amount_format.dart';
 import '../../database/services/split_transaction_service.dart';
 import '../../database/services/category_service.dart';
 import '../../database/services/payment_method_service.dart';
@@ -40,7 +41,7 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
   List<Map<String, dynamic>> _splitItems = [];
   Map<int, Category> _categoriesMap = {};
   List<PaymentMethod> _paymentMethods = [];
-  int _selectedPaymentIndex = 0;
+  int _selectedPaymentIndex = -1;
   double _totalAmount = 0.0;
   DateTime _selectedDate = DateTime.now();
 
@@ -50,7 +51,7 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
     _totalAmount = widget.transaction['amount'] as double;
     _selectedDate = widget.transaction['date'] as DateTime;
     _totalAmountController = TextEditingController(
-      text: _totalAmount.toStringAsFixed(0),
+      text: amountToInput(_totalAmount),
     );
     _noteController = TextEditingController(
       text: widget.transaction['note'] as String? ?? '',
@@ -92,7 +93,19 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
       if (mounted) {
         final splitItems = results[0] as List<SplitItem>;
         final categories = results[1] as List<Category>;
-        final paymentMethods = results[2] as List<PaymentMethod>;
+        final paymentMethods = List.of(results[2] as List<PaymentMethod>);
+
+        // A removed payment method is not in the list. Add it back, or saving
+        // would quietly change it to something else.
+        final paymentMethodId = widget.transaction['paymentMethodId'] as int?;
+        if (paymentMethodId != null &&
+            !paymentMethods.any((m) => m.paymentMethodId == paymentMethodId)) {
+          final removed = await _paymentMethodService.getPaymentMethodById(
+            paymentMethodId,
+          );
+          if (removed != null) paymentMethods.add(removed);
+          if (!mounted) return;
+        }
 
         // Create category map
         final categoriesMap = <int, Category>{};
@@ -110,7 +123,7 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
             'categoryId': item.categoryId,
             'controller': TextEditingController(text: item.name),
             'amountController': TextEditingController(
-              text: item.amount.toStringAsFixed(0),
+              text: amountToInput(item.amount),
             ),
             'color': ColorHelper.fromHex(category?.colorHex),
             'icon': IconHelper.getIcon(category?.iconName),
@@ -123,18 +136,10 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
           _categoriesMap = categoriesMap;
           _paymentMethods = paymentMethods;
 
-          if (_paymentMethods.isNotEmpty) {
-            final existingId = widget.transaction['paymentMethodId'] as int?;
-            if (existingId != null) {
-              final idx = _paymentMethods.indexWhere(
-                (m) => m.paymentMethodId == existingId,
-              );
-              _selectedPaymentIndex = idx != -1 ? idx : 0;
-            } else {
-              final primaryIdx = _paymentMethods.indexWhere((m) => m.isPrimary);
-              _selectedPaymentIndex = primaryIdx != -1 ? primaryIdx : 0;
-            }
-          }
+          // -1 when the expense has none.
+          _selectedPaymentIndex = _paymentMethods.indexWhere(
+            (m) => m.paymentMethodId == paymentMethodId,
+          );
 
           _isLoading = false;
         });
@@ -246,6 +251,16 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
       return;
     }
 
+    if (_totalAmount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid amount'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isLoading = true);
 
     try {
@@ -265,8 +280,8 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
       final updatedTransaction = model.Transaction(
         transactionId: widget.transaction['id'] as int,
         userId: widget.transaction['userId'] as int,
-        categoryId: widget.transaction['categoryId'] as int, // Parent category
-        paymentMethodId: _paymentMethods.isNotEmpty
+        categoryId: widget.transaction['categoryId'] as int?, // Parent category
+        paymentMethodId: _selectedPaymentIndex >= 0
             ? _paymentMethods[_selectedPaymentIndex].paymentMethodId
             : (widget.transaction['paymentMethodId'] as int?),
         amount: _totalAmount,
@@ -827,7 +842,9 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
                   width: 40,
                   child: TextField(
                     controller: item['amountController'],
-                    keyboardType: TextInputType.number,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                     ],

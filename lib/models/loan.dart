@@ -47,6 +47,16 @@ class Loan {
     this.updatedAt,
   });
 
+  /// Principal plus interest. Older loans may have no estimate stored.
+  double get totalPayable =>
+      estimatedTotalPayable > 0 ? estimatedTotalPayable : principalAmount;
+
+  double get remainingPayable =>
+      totalPaid < totalPayable ? totalPayable - totalPaid : 0.0;
+
+  // Allows for rounding when instalments are added up.
+  bool get isFullyPaid => remainingPayable < 0.01;
+
   Map<String, dynamic> toMap() {
     return {
       'loan_id': loanId,

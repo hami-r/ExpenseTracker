@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import '../widgets/ai_consent_dialog.dart';
 import '../database/services/ai_service.dart';
 import '../database/services/analytics_service.dart';
 import '../database/services/iou_service.dart';
@@ -16,6 +17,7 @@ import '../database/services/category_service.dart';
 import '../database/services/payment_method_service.dart';
 import '../database/services/user_service.dart';
 import '../database/database_helper.dart';
+import '../database/services/budget_service.dart';
 import '../models/therapist_scoped_preview.dart';
 import '../models/iou.dart';
 import '../models/loan.dart';
@@ -106,7 +108,13 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
 
     _aiService = AIService(_categoryService, PaymentMethodService());
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final allowed = await ensureAiConsent(context);
+      if (!mounted) return;
+      if (!allowed) {
+        Navigator.pop(context);
+        return;
+      }
       final chatProvider = context.read<ChatProvider>();
       if (chatProvider.isEmpty) {
         _loadContextAndGreet();
@@ -199,26 +207,21 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
           )
           .join('\n');
 
-      // Get budgets from DB directly
+      final budgetService = BudgetService();
+      final spending = await budgetService.getMonthlySpending(
+        user.userId!,
+        now.month,
+        now.year,
+        profileId: profileId,
+      );
       final db = await DatabaseHelper.instance.database;
       final budgetRows = await db.rawQuery(
-        '''SELECT b.amount as budget_limit, c.name as cat_name,
-           COALESCE(SUM(t.amount),0) as spent
+        '''SELECT b.amount as budget_limit, b.category_id, c.name as cat_name
            FROM budgets b
            LEFT JOIN categories c ON b.category_id = c.category_id
-           LEFT JOIN transactions t ON t.category_id = b.category_id
-             AND t.user_id = b.user_id
-             AND strftime('%Y-%m', t.transaction_date) = ?
            WHERE b.user_id = ? AND b.month = ? AND b.year = ?
-             AND b.profile_id = ?
-           GROUP BY b.budget_id''',
-        [
-          '${now.year}-${now.month.toString().padLeft(2, '0')}',
-          user.userId,
-          now.month,
-          now.year,
-          profileId,
-        ],
+             AND b.profile_id = ?''',
+        [user.userId, now.month, now.year, profileId],
       );
 
       final budgetLines = budgetRows.isEmpty
@@ -226,7 +229,7 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
           : budgetRows
                 .map((r) {
                   final limit = (r['budget_limit'] as num).toDouble();
-                  final spent = (r['spent'] as num).toDouble();
+                  final spent = spending[r['category_id']] ?? 0.0;
                   final pct = limit > 0
                       ? (spent / limit * 100).toStringAsFixed(0)
                       : '?';

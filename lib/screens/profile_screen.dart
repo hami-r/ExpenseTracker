@@ -19,6 +19,7 @@ import 'natural_language_entry_screen.dart';
 import 'financial_therapist_screen.dart';
 import 'scan_receipt_screen.dart';
 import 'ai_history_screen.dart';
+import '../providers/app_lock_controller.dart';
 import '../services/app_lock_service.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -33,15 +34,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final AppLockService _appLockService = AppLockService();
   User? _currentUser;
   bool _isLoading = true;
-  bool _isBiometricEnabled = false;
-  bool _isBiometricLoading = true;
-  bool _isBiometricSaving = false;
+  bool _isLockSaving = false;
 
   @override
   void initState() {
     super.initState();
     _loadUser();
-    _loadBiometricSetting();
   }
 
   Future<void> _loadUser() async {
@@ -59,66 +57,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _loadBiometricSetting() async {
-    final enabled = await _appLockService.isBiometricEnabled();
-    if (!mounted) return;
-    setState(() {
-      _isBiometricEnabled = enabled;
-      _isBiometricLoading = false;
-    });
-  }
+  Future<void> _handleLockToggle(bool enabled) async {
+    if (_isLockSaving) return;
+    setState(() => _isLockSaving = true);
 
-  Future<void> _handleBiometricToggle(bool enabled) async {
-    if (_isBiometricSaving) return;
-
-    setState(() => _isBiometricSaving = true);
-
-    if (enabled) {
-      final available = await _appLockService.isBiometricAvailable();
-      if (!available) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Fingerprint authentication is not available on this device.',
-              ),
-            ),
-          );
-          setState(() => _isBiometricSaving = false);
-        }
-        return;
-      }
-
-      final authenticated = await _appLockService.authenticate(
-        reason: 'Authenticate to enable fingerprint app lock',
-      );
-
-      if (!authenticated) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Fingerprint verification failed.')),
-          );
-          setState(() => _isBiometricSaving = false);
-        }
-        return;
-      }
+    final lock = context.read<AppLockController>();
+    final String message;
+    if (enabled && !await _appLockService.isDeviceSecured()) {
+      message = 'Set up a screen lock in your phone settings first.';
+    } else if (await lock.setEnabled(enabled)) {
+      message = enabled ? 'App lock turned on.' : 'App lock turned off.';
+    } else {
+      message = 'Could not verify it was you. Nothing changed.';
     }
 
-    await _appLockService.setBiometricEnabled(enabled);
     if (!mounted) return;
-
-    setState(() {
-      _isBiometricEnabled = enabled;
-      _isBiometricSaving = false;
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          enabled ? 'Fingerprint lock enabled.' : 'Fingerprint lock disabled.',
-        ),
-      ),
-    );
+    setState(() => _isLockSaving = false);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -582,7 +539,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Fingerprint Lock',
+                  'App Lock',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -593,7 +550,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Require biometric unlock when app opens',
+                  'Ask for your fingerprint, face or phone PIN',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w500,
@@ -605,7 +562,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ],
             ),
           ),
-          if (_isBiometricLoading || _isBiometricSaving)
+          if (_isLockSaving)
             const SizedBox(
               width: 20,
               height: 20,
@@ -613,8 +570,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             )
           else
             Switch(
-              value: _isBiometricEnabled,
-              onChanged: _handleBiometricToggle,
+              value: context.watch<AppLockController>().isEnabled,
+              onChanged: _handleLockToggle,
               activeThumbColor: Theme.of(context).colorScheme.primary,
               trackOutlineColor: WidgetStateProperty.resolveWith<Color?>(
                 (states) => isDark

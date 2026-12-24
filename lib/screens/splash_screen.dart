@@ -5,8 +5,7 @@ import 'package:provider/provider.dart';
 import '../database/database_helper.dart';
 import '../database/services/user_service.dart';
 import '../providers/profile_provider.dart';
-import '../services/app_lock_service.dart';
-import 'biometric_lock_screen.dart';
+import '../providers/app_lock_controller.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -18,7 +17,6 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
-  final AppLockService _appLockService = AppLockService();
 
   @override
   void initState() {
@@ -47,9 +45,6 @@ class _SplashScreenState extends State<SplashScreen>
         await context.read<ProfileProvider>().initialize();
       }
 
-      // Navigate after delay
-      await Future.delayed(const Duration(seconds: 3));
-
       if (mounted) {
         await _navigateToNextScreen();
       }
@@ -63,25 +58,13 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _navigateToNextScreen() async {
-    var biometricEnabled = await _appLockService.isBiometricEnabled();
-
-    if (biometricEnabled) {
-      final available = await _appLockService.isBiometricAvailable();
-      if (!available) {
-        // Prevent lockout if biometrics become unavailable on device.
-        await _appLockService.setBiometricEnabled(false);
-        biometricEnabled = false;
-      }
-    }
-
+    // The lock itself is drawn over the app by AppLockGate.
+    await context.read<AppLockController>().ready;
     if (!mounted) return;
 
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(
-        builder: (context) =>
-            biometricEnabled ? const BiometricLockScreen() : const HomeScreen(),
-      ),
+      MaterialPageRoute(builder: (context) => const HomeScreen()),
     );
   }
 

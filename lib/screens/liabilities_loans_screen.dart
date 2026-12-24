@@ -105,7 +105,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
 
       double totalDebt = 0;
       for (var loan in loans) {
-        totalDebt += (loan.principalAmount - loan.totalPaid);
+        totalDebt += loan.remainingPayable;
       }
 
       for (var iou in ious) {
@@ -373,8 +373,9 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                                 )
                               else
                                 ..._loans.map((loan) {
-                                  final progress = loan.principalAmount > 0
-                                      ? loan.totalPaid / loan.principalAmount
+                                  final progress = loan.totalPayable > 0
+                                      ? (loan.totalPaid / loan.totalPayable)
+                                            .clamp(0.0, 1.0)
                                       : 0.0;
                                   final formattedNextDue = _formatLoanDueLabel(
                                     loan,
@@ -390,7 +391,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                                       subtitle:
                                           '${loan.loanType} • ${loan.interestRate}%',
                                       amount: currencyFormat.format(
-                                        loan.principalAmount,
+                                        loan.totalPayable,
                                       ),
                                       repaidAmount: currencyFormat.format(
                                         loan.totalPaid,

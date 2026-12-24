@@ -42,6 +42,7 @@ class _DetailedSpendingAnalyticsScreenState
         userId,
         _selectedDateRange.start,
         _selectedDateRange.end,
+        profileId: context.read<ProfileProvider>().activeProfileId,
       );
 
       final totalSpending = categorySpending.values.fold(

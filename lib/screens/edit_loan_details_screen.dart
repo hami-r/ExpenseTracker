@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../utils/amount_format.dart';
 import '../widgets/custom_date_picker.dart';
 import '../models/loan.dart';
 import '../database/services/loan_service.dart';
@@ -94,7 +95,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
       if (loan != null) {
         setState(() {
           _loan = loan;
-          _amountController.text = loan.principalAmount.toStringAsFixed(0);
+          _amountController.text = amountToInput(loan.principalAmount);
           _lenderController.text = loan.lenderName;
           _rateController.text = loan.interestRate.toStringAsFixed(1);
           _tenureController.text = loan.tenureValue?.toString() ?? '';
@@ -120,8 +121,11 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
     if (_loan == null) return;
 
     try {
+      // The field shows whole numbers, so keep the stored amount if untouched.
       final updatedPrincipal =
-          double.tryParse(_amountController.text) ?? _loan!.principalAmount;
+          _amountController.text == amountToInput(_loan!.principalAmount)
+          ? _loan!.principalAmount
+          : double.tryParse(_amountController.text) ?? _loan!.principalAmount;
       final updatedRate =
           double.tryParse(_rateController.text) ?? _loan!.interestRate;
       final updatedTenure = int.tryParse(_tenureController.text) ?? 0;
@@ -134,10 +138,19 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
           interestType: _interestType,
         ),
       );
-      final updatedStatus = _loan!.totalPaid >= updatedPrincipal
-          ? 'completed'
-          : 'active';
       final updatedTenureMonths = calculation.tenureMonths;
+      // Prepayments lower the interest, so only recalculate when terms change.
+      final termsUnchanged =
+          updatedPrincipal == _loan!.principalAmount &&
+          updatedRate == _loan!.interestRate &&
+          updatedTenureMonths == _loan!.tenureMonths &&
+          _interestType == _loan!.interestType;
+      final updatedPayable = termsUnchanged
+          ? _loan!.totalPayable
+          : (calculation.isValid ? calculation.totalPayable : updatedPrincipal);
+      final updatedStatus = termsUnchanged
+          ? _loan!.status
+          : (updatedPayable - _loan!.totalPaid < 0.01 ? 'completed' : 'active');
       final updatedDueDate = updatedTenureMonths > 0
           ? _addMonths(_startDate, updatedTenureMonths)
           : _loan!.dueDate;
@@ -157,10 +170,10 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
         repaymentDayOfMonth: _repaymentDayOfMonth,
         totalPaid: _loan!.totalPaid,
         estimatedEmi: calculation.emi,
-        estimatedTotalInterest: calculation.totalInterest,
-        estimatedTotalPayable: calculation.isValid
-            ? calculation.totalPayable
-            : updatedPrincipal,
+        estimatedTotalInterest: termsUnchanged
+            ? _loan!.estimatedTotalInterest
+            : calculation.totalInterest,
+        estimatedTotalPayable: updatedPayable,
         status: updatedStatus,
         notes: _loan!.notes,
         createdAt: _loan!.createdAt,
@@ -411,7 +424,9 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
                   contentPadding: EdgeInsets.zero,
                   isDense: true,
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                 ],

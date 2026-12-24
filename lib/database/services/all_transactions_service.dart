@@ -45,7 +45,7 @@ class AllTransactionsService {
         ? ' AND receivables.profile_id = $p'
         : '';
     final String reimbursementsProfileClause = p != null
-        ? ' WHERE reimbursements.profile_id = $p'
+        ? ' AND reimbursements.profile_id = $p'
         : '';
 
     final transactionsQuery =
@@ -140,7 +140,7 @@ class AllTransactionsService {
         'paid' as status
       FROM loan_payments lp
       JOIN loans l ON lp.loan_id = l.loan_id
-      ${p != null ? 'WHERE l.profile_id = $p' : ''}
+      WHERE l.is_deleted = 0${p != null ? ' AND l.profile_id = $p' : ''}
     ''';
 
     final iousQuery =
@@ -187,7 +187,7 @@ class AllTransactionsService {
         'paid' as status
       FROM iou_payments ip
       JOIN ious i ON ip.iou_id = i.iou_id
-      ${p != null ? 'WHERE i.profile_id = $p' : ''}
+      WHERE i.is_deleted = 0${p != null ? ' AND i.profile_id = $p' : ''}
     ''';
 
     final receivablesQuery =
@@ -234,7 +234,7 @@ class AllTransactionsService {
         'paid' as status
       FROM receivable_payments rp
       JOIN receivables r ON rp.receivable_id = r.receivable_id
-      ${p != null ? 'WHERE r.profile_id = $p' : ''}
+      WHERE r.is_deleted = 0${p != null ? ' AND r.profile_id = $p' : ''}
     ''';
 
     final reimbursementsQuery =
@@ -257,7 +257,7 @@ class AllTransactionsService {
         '#F59E0B' as color_hex,
         status as status
       FROM reimbursements
-      $reimbursementsProfileClause
+      WHERE is_deleted = 0$reimbursementsProfileClause
     ''';
 
     final reimbursementPaymentsQuery =
@@ -281,7 +281,7 @@ class AllTransactionsService {
         'paid' as status
       FROM reimbursement_payments rp
       JOIN reimbursements r ON rp.reimbursement_id = r.reimbursement_id
-      ${p != null ? 'WHERE r.profile_id = $p' : ''}
+      WHERE r.is_deleted = 0${p != null ? ' AND r.profile_id = $p' : ''}
     ''';
 
     final fullQuery =

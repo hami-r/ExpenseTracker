@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../utils/loan_calculator.dart';
 import '../models/loan.dart';
 import '../models/loan_payment.dart';
 import '../database/services/loan_service.dart';
@@ -38,83 +40,110 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
     try {
       final loan = await _loanService.getLoanById(widget.loanId);
       if (loan != null) {
-        final totalMonths = loan.tenureUnit == 'years'
-            ? (loan.tenureValue ?? 0) * 12
-            : (loan.tenureValue ?? 0);
-
-        // Progress should be principal-based (not EMI with interest), since
-        // remaining amount and completion logic are principal-based.
-        final monthlyPrincipal = totalMonths > 0
-            ? (loan.principalAmount / totalMonths)
-            : 0.0;
-        final monthsPaid = monthlyPrincipal > 0
-            ? (loan.totalPaid / monthlyPrincipal).floor().clamp(0, totalMonths)
+        final tenureMonths = LoanCalculator.toTenureMonths(
+          loan.tenureValue ?? 0,
+          loan.tenureUnit ?? 'months',
+        );
+        final emi = loan.estimatedEmi > 0
+            ? loan.estimatedEmi
+            : (tenureMonths > 0 ? loan.totalPayable / tenureMonths : 0.0);
+        // The small margin absorbs rounding in the stored instalment.
+        final totalMonths = emi > 0
+            ? (loan.totalPayable / emi - 1e-6).ceil()
+            : 0;
+        final monthsPaid = emi > 0
+            ? (loan.totalPaid / emi + 1e-6).floor().clamp(0, totalMonths)
             : 0;
 
+        if (!mounted) return;
         setState(() {
           _loan = loan;
           _totalMonths = totalMonths;
-          _emi = monthlyPrincipal;
+          _emi = emi;
           _initialMonthsPaid = monthsPaid;
           _monthsPaid = monthsPaid;
-          _progressPercentage = loan.principalAmount > 0
-              ? (loan.totalPaid / loan.principalAmount * 100).clamp(0.0, 100.0)
-              : 0.0;
         });
+        _updateCalculations();
       }
     } catch (e) {
       debugPrint('Error loading loan data: $e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  double get _extraPayment =>
+      double.tryParse(_extraPaymentController.text) ?? 0;
+
+  // The last instalment can be smaller than the others.
+  double get _instalments => math.min(
+    (_monthsPaid - _initialMonthsPaid) * _emi,
+    _loan?.remainingPayable ?? 0,
+  );
+
+  double get _interestSaved {
+    final loan = _loan;
+    if (loan == null) return 0;
+    return LoanCalculator.interestSavedByPrepayment(
+      remainingPayable: loan.remainingPayable - _instalments,
+      emi: _emi,
+      annualRate: loan.interestRate,
+      interestType: loan.interestType,
+      amount: _extraPayment,
+    );
+  }
+
+  double get _remainingAfter => math.max(
+    0.0,
+    (_loan?.remainingPayable ?? 0) -
+        _instalments -
+        _extraPayment -
+        _interestSaved,
+  );
+
+  int get _remainingMonths =>
+      _emi > 0 ? math.max(0, (_remainingAfter / _emi - 1e-6).ceil()) : 0;
+
   void _updateCalculations() {
-    if (_loan == null) return;
-    final extraPayment = double.tryParse(_extraPaymentController.text) ?? 0;
-    final newTotalPaid =
-        _loan!.totalPaid +
-        extraPayment +
-        ((_monthsPaid - _initialMonthsPaid) * _emi);
+    final loan = _loan;
+    if (loan == null) return;
+    final payable = loan.totalPayable - _interestSaved;
     setState(() {
-      _progressPercentage = _loan!.principalAmount > 0
-          ? (newTotalPaid / _loan!.principalAmount * 100).clamp(0.0, 100.0)
+      _progressPercentage = payable > 0
+          ? ((1 - _remainingAfter / payable) * 100).clamp(0.0, 100.0)
           : 0.0;
     });
   }
 
   Future<void> _confirmUpdate() async {
-    if (_loan == null) return;
+    final loan = _loan;
+    if (loan == null) return;
 
     setState(() => _isLoading = true);
     try {
-      double extraPayment = double.tryParse(_extraPaymentController.text) ?? 0;
-      int monthsDiff = _monthsPaid - _initialMonthsPaid;
-      double totalNewPayment =
-          extraPayment + (monthsDiff > 0 ? monthsDiff * _emi : 0);
-
-      if (totalNewPayment > 0) {
-        // Create a payment log
-        final payment = LoanPayment(
-          loanId: _loan!.loanId!,
-          paymentAmount: totalNewPayment,
-          paymentDate: DateTime.now(),
-          notes: extraPayment > 0 ? 'Extra principal + EMI' : 'EMI Payment',
+      final amount = _instalments + _extraPayment;
+      if (amount > 0) {
+        await _loanService.recordLoanPayment(
+          LoanPayment(
+            loanId: loan.loanId!,
+            paymentAmount: amount,
+            paymentDate: DateTime.now(),
+            notes: _extraPayment > 0 ? 'Extra principal + EMI' : 'EMI Payment',
+          ),
+          interestSaved: _interestSaved,
         );
-        await _loanService.createLoanPayment(payment);
-
-        // Update total paid
-        double newTotalPaid = _loan!.totalPaid + totalNewPayment;
-        await _loanService.updateLoanTotalPaid(_loan!.loanId!, newTotalPaid);
       }
 
-      if (mounted) {
-        Navigator.pop(context, true);
-      }
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       debugPrint('Error updating progress: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the payment')),
+        );
+      }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -731,14 +760,14 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      '${_totalMonths - _monthsPaid} Months',
+                      '$_remainingMonths Months',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
                         color: isDark ? Colors.white : const Color(0xFF0f172a),
                       ),
                     ),
-                    if (_totalMonths - _monthsPaid >= 0) ...[
+                    if (_extraPayment > 0) ...[
                       const Text(
                         'Based on new amount',
                         style: TextStyle(
@@ -759,7 +788,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Updated Interest Savings',
+                'Interest Saved',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
@@ -772,7 +801,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    '${context.read<ProfileProvider>().currencySymbol}${(_loan?.interestRate ?? 0) > 0 ? ((_loan?.principalAmount ?? 0) * (_loan?.interestRate ?? 0) / 100).toStringAsFixed(0) : "0"}',
+                    '${context.read<ProfileProvider>().currencySymbol}${_interestSaved.toStringAsFixed(0)}',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -780,7 +809,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
                     ),
                   ),
                   Text(
-                    'Total estimated',
+                    'From this extra payment',
                     style: TextStyle(
                       fontSize: 10,
                       color: isDark

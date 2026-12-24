@@ -5,6 +5,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../services/entry_engine.dart';
+import '../widgets/ai_consent_dialog.dart';
+import '../widgets/entry_engine_picker.dart';
 import '../database/services/ai_service.dart';
 import '../database/services/category_service.dart';
 import '../database/services/payment_method_service.dart';
@@ -36,6 +39,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
   bool _isStartingListening = false;
   bool _isStoppingListening = false;
   bool _isProcessing = false;
+  EntryEngine _engine = EntryEngine.offline;
   bool _speechEnabled = false;
   int? _activeSpeechSessionId;
   String _committedTranscript = '';
@@ -61,6 +65,9 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       duration: const Duration(milliseconds: 1400),
     );
     _initSpeech();
+    EntryEngine.load().then((engine) {
+      if (mounted) setState(() => _engine = engine);
+    });
   }
 
   bool get _isActivelyListening =>
@@ -182,10 +189,9 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
                 _isListening = false;
                 _isStoppingListening = false;
                 _audioLevel = 0;
-                _sessionTranscript = '';
+                _commitSessionTranscript();
                 _activeSpeechSessionId = null;
                 _speechStatusMessage = null;
-                _updateInputFromTranscripts();
                 break;
             }
           });
@@ -231,15 +237,49 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
           });
         }
         _syncMicAnimation();
-        if (mounted &&
-            message != 'Client side error' &&
-            message != 'No speech match') {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(message)));
+        if (mounted) {
+          // 12 and 13 mean the language is not on the phone.
+          final canDownload =
+              _engine == EntryEngine.offline && (code == 12 || code == 13);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(message),
+              duration: Duration(seconds: canDownload ? 10 : 4),
+              action: canDownload
+                  ? SnackBarAction(
+                      label: 'Download',
+                      onPressed: _downloadOfflineSpeech,
+                    )
+                  : null,
+            ),
+          );
         }
         break;
     }
+  }
+
+  Future<void> _downloadOfflineSpeech() async {
+    var started = false;
+    try {
+      started =
+          await _speechControlChannel.invokeMethod<bool>(
+            'downloadOfflineSpeech',
+          ) ??
+          false;
+    } catch (e) {
+      debugPrint('Could not start the speech download: $e');
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          started
+              ? 'Asked Android to download it. This needs internet once. Try '
+                    'the mic again in a few minutes.'
+              : "Add the language in Android's speech settings.",
+        ),
+      ),
+    );
   }
 
   String _joinTranscript(String committed, String currentSession) {
@@ -317,7 +357,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     try {
       final sessionRaw = await _speechControlChannel.invokeMethod<dynamic>(
         'startListening',
-        {if (locale != null) 'locale': locale},
+        {'locale': ?locale, 'offline': _engine == EntryEngine.offline},
       );
       final sessionId = sessionRaw is int
           ? sessionRaw
@@ -344,7 +384,13 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       _syncMicAnimation();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unable to start voice recognition')),
+          SnackBar(
+            content: Text(
+              e is PlatformException && e.code == 'NOT_AVAILABLE'
+                  ? e.message ?? 'Unable to start voice recognition'
+                  : 'Unable to start voice recognition',
+            ),
+          ),
         );
       }
     } finally {
@@ -367,7 +413,8 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
         _speechStatusMessage = 'Finishing voice input...';
       });
     }
-    _commitSessionTranscript();
+    // The words so far are committed when the final result arrives. Doing it
+    // here as well would add the sentence twice.
     try {
       await _speechControlChannel.invokeMethod('stopListening');
     } catch (e) {
@@ -422,6 +469,9 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
   Future<void> _processText() async {
     final text = _inputController.text.trim();
     if (text.isEmpty) return;
+    final useGoogle = _engine == EntryEngine.google;
+    if (useGoogle && !await ensureAiConsent(context)) return;
+    if (!mounted) return;
 
     setState(() => _isProcessing = true);
 
@@ -433,11 +483,25 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       if (!mounted) return;
 
       final profileId = context.read<ProfileProvider>().activeProfileId;
-      final parsedData = await _aiService.parseNaturalLanguageExpense(
-        text,
-        user.userId!,
-        profileId: profileId,
-      );
+      final parsedData = useGoogle
+          ? await _aiService.parseNaturalLanguageExpense(
+              text,
+              user.userId!,
+              profileId: profileId,
+            )
+          : await _aiService.readTextOffline(
+              text,
+              user.userId!,
+              profileId: profileId,
+            );
+
+      if (parsedData == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No amount found. Try "Lunch at Cafe 120".'),
+          ),
+        );
+      }
 
       if (parsedData != null && mounted) {
         final saved = await Navigator.push<bool>(
@@ -467,9 +531,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }
@@ -540,6 +602,16 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
                     padding: const EdgeInsets.symmetric(horizontal: 24),
                     child: Column(
                       children: [
+                        EntryEnginePicker(
+                          value: _engine,
+                          onChanged: _isProcessing || _isActivelyListening
+                              ? null
+                              : (engine) {
+                                  setState(() => _engine = engine);
+                                  engine.save();
+                                },
+                        ),
+                        const SizedBox(height: 12),
                         Expanded(child: _buildInputSection(isDark)),
                         if (_interpretedAmount != null)
                           _buildInterpretationSection(isDark, primaryColor),

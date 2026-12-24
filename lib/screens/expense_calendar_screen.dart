@@ -603,6 +603,7 @@ class _ExpenseCalendarScreenState extends State<ExpenseCalendarScreen> {
                                 'date': transaction.transactionDate,
                                 'amount': transaction.amount,
                                 'paymentMethodId': transaction.paymentMethodId,
+                                'categoryId': transaction.categoryId,
                                 'category': category?.name ?? 'Uncategorized',
                                 'paymentMethod':
                                     'Cash', // TODO: Fetch payment method name if needed

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/amount_format.dart';
 import '../models/budget.dart';
 import '../models/category.dart';
 import '../database/services/budget_service.dart';
@@ -55,7 +56,7 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
 
         if (b != null && b.amount > 0) {
           activeCategories.add(cat);
-          final ctrl = TextEditingController(text: b.amount.toInt().toString());
+          final ctrl = TextEditingController(text: amountToInput(b.amount));
           _categoryControllers[cat.categoryId!] = ctrl;
         }
       }

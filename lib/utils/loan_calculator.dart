@@ -65,6 +65,38 @@ class LoanCalculator {
         : tenureValue;
   }
 
+  /// Interest avoided by paying [amount] on top of the normal instalments.
+  ///
+  /// [remainingPayable] is what is still due, interest included. Its present
+  /// value is the outstanding principal; the extra payment reduces that, and
+  /// the instalment stays the same, so the loan ends sooner. Flat-rate interest
+  /// is fixed up front, so nothing is saved.
+  static double interestSavedByPrepayment({
+    required double remainingPayable,
+    required double emi,
+    required double annualRate,
+    required String interestType,
+    required double amount,
+  }) {
+    final rate = annualRate / 1200;
+    if (amount <= 0 ||
+        remainingPayable <= 0 ||
+        emi <= 0 ||
+        rate <= 0 ||
+        normalizeInterestType(interestType) == 'flat') {
+      return 0;
+    }
+
+    final months = remainingPayable / emi;
+    final principal = emi * (1 - math.pow(1 + rate, -months)) / rate;
+    if (amount >= principal) return remainingPayable - principal;
+
+    final newPrincipal = principal - amount;
+    final newMonths =
+        -math.log(1 - newPrincipal * rate / emi) / math.log(1 + rate);
+    return math.max(0.0, remainingPayable - amount - newMonths * emi);
+  }
+
   static LoanCalculationResult calculate(LoanCalculationInput input) {
     final principal = input.principal;
     final annualRate = input.annualRate < 0 ? 0.0 : input.annualRate;

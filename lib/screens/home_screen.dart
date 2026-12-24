@@ -19,6 +19,7 @@ import '../database/services/payment_method_service.dart';
 import '../models/transaction.dart' as model;
 import '../models/category.dart';
 import '../models/payment_method.dart';
+import '../services/shortcut_service.dart';
 import '../utils/icon_helper.dart';
 import '../providers/profile_provider.dart';
 
@@ -40,11 +41,21 @@ class _HomeScreenState extends State<HomeScreen> {
   final UserService _userService = UserService();
   final CategoryService _categoryService = CategoryService();
   final PaymentMethodService _paymentMethodService = PaymentMethodService();
+  final ShortcutService _shortcuts = const ShortcutService();
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _shortcuts.listen(_openAddExpense);
+    });
+  }
+
+  @override
+  void dispose() {
+    _shortcuts.stop();
+    super.dispose();
   }
 
   Map<String, double> _weeklySpending = {};
@@ -55,6 +66,7 @@ class _HomeScreenState extends State<HomeScreen> {
   double _monthSpending = 0.0;
   bool _isLoading = true;
   bool _isQuickAIMenuOpen = false;
+  bool _isAddExpenseOpen = false;
 
   @override
   void didChangeDependencies() {
@@ -283,7 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Quick AI Menu (double-tap on + to toggle)
+          // Quick AI Menu (long-press + to toggle)
           Positioned(
             left: 0,
             right: 0,
@@ -1015,21 +1027,36 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _openAddExpense() async {
+    if (_isAddExpenseOpen || !mounted) return;
+    _isAddExpenseOpen = true;
+    // It would cover the categories once the keyboard is up.
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    if (_isQuickAIMenuOpen) {
+      setState(() => _isQuickAIMenuOpen = false);
+    }
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => AddExpenseScreen(
+          quickEntry: true,
+          onUndone: () {
+            if (mounted) _refreshHomeData();
+          },
+        ),
+      ),
+    );
+    _isAddExpenseOpen = false;
+    if (saved == true && mounted) {
+      _refreshHomeData();
+    }
+  }
+
   Widget _buildCenterAddNavItem(bool isDark) {
     return GestureDetector(
-      onTap: () async {
-        if (_isQuickAIMenuOpen) {
-          setState(() => _isQuickAIMenuOpen = false);
-        }
-        final saved = await Navigator.push<bool>(
-          context,
-          MaterialPageRoute(builder: (context) => const AddExpenseScreen()),
-        );
-        if (saved == true) {
-          _refreshHomeData();
-        }
-      },
-      onDoubleTap: () {
+      onTap: _openAddExpense,
+      // Not a double tap: waiting for a second tap would delay every first one.
+      onLongPress: () {
         setState(() => _isQuickAIMenuOpen = !_isQuickAIMenuOpen);
       },
       child: Container(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/amount_format.dart';
 import '../models/iou.dart';
 import '../models/iou_payment.dart';
 import '../database/services/iou_service.dart';
@@ -385,7 +386,9 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
                 child: TextField(
                   controller: _amountController,
                   enabled: !_isFullyPaid,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   inputFormatters: [
                     FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                   ],
@@ -506,8 +509,9 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
                   setState(() {
                     _isFullyPaid = value;
                     if (value && _iou != null) {
-                      _amountController.text = (_iou!.amount - _iou!.totalPaid)
-                          .toStringAsFixed(0);
+                      _amountController.text = amountToInput(
+                        _iou!.amount - _iou!.totalPaid,
+                      );
                     }
                     _updateCalculations();
                   });

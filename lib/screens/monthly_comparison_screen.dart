@@ -97,11 +97,13 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
       _userId!,
       currentStart,
       currentEnd,
+      profileId: profileId,
     );
     final prevCats = await _analyticsService.getSpendingByCategory(
       _userId!,
       prevStart,
       prevEnd,
+      profileId: profileId,
     );
 
     final List<_CategoryDelta> deltas = [];

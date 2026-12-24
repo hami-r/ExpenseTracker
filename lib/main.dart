@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'providers/app_lock_controller.dart';
 import 'providers/expense_provider.dart';
 import 'providers/theme_provider.dart';
 import 'providers/profile_provider.dart';
 import 'providers/chat_provider.dart';
 import 'screens/splash_screen.dart';
+import 'services/api_key_store.dart';
+import 'widgets/app_lock_gate.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,9 +20,16 @@ void main() {
     ),
   );
 
+  // Encrypt keys saved by earlier versions even if AI is never opened again.
+  const ApiKeyStore().migrate().catchError(
+    (Object e) => debugPrint('API key migration failed: ${e.runtimeType}'),
+  );
+
   runApp(
     MultiProvider(
       providers: [
+        // Created eagerly so it sees back presses before the navigator does.
+        ChangeNotifierProvider(lazy: false, create: (_) => AppLockController()),
         ChangeNotifierProvider(create: (_) => ExpenseProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider(create: (_) => ProfileProvider()),
@@ -43,6 +53,7 @@ class ExpenseTrackerApp extends StatelessWidget {
           theme: themeProvider.lightTheme,
           darkTheme: themeProvider.darkTheme,
           themeMode: themeProvider.themeMode,
+          builder: (context, child) => AppLockGate(child: child!),
           // Temporarily use DatabaseTestScreen to verify database
           // Change back to SplashScreen after testing
           home: const SplashScreen(), // Change to DatabaseTestScreen() to test

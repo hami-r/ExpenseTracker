@@ -6,6 +6,7 @@ import '../widgets/custom_date_picker.dart';
 import '../models/payment_method.dart';
 import '../database/services/payment_method_service.dart';
 import '../database/services/user_service.dart';
+import '../utils/amount_format.dart';
 import '../utils/icon_helper.dart';
 import '../utils/color_helper.dart';
 import '../models/transaction.dart' as model;
@@ -30,8 +31,9 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
   late TextEditingController _amountController;
   late TextEditingController _noteController;
 
-  int _selectedCategoryIndex = 0;
-  int _selectedPaymentIndex = 0;
+  int _selectedCategoryIndex = -1;
+  int _selectedPaymentIndex = -1;
+  bool _isLoaded = false;
 
   late DateTime _selectedDate;
 
@@ -44,11 +46,19 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
   List<Category> _categories = [];
   int? _userId;
 
+  Category? get _selectedCategory =>
+      _selectedCategoryIndex < 0 ? null : _categories[_selectedCategoryIndex];
+
+  PaymentMethod? get _selectedPaymentMethod =>
+      _selectedPaymentIndex < 0 ? null : _paymentMethods[_selectedPaymentIndex];
+
   @override
   void initState() {
     super.initState();
     _amountController = TextEditingController(
-      text: widget.transaction['amount']?.toString() ?? '0.00',
+      text: amountToInput(
+        (widget.transaction['amount'] as num?)?.toDouble() ?? 0,
+      ),
     );
     _noteController = TextEditingController(
       text: widget.transaction['note'] ?? 'Expense',
@@ -84,48 +94,70 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
         ),
       ]);
 
-      if (mounted) {
-        setState(() {
-          _categories = results[0] as List<Category>;
-          _paymentMethods = results[1] as List<PaymentMethod>;
+      final categories = List.of(results[0] as List<Category>);
+      final paymentMethods = List.of(results[1] as List<PaymentMethod>);
 
-          // Set initial category selection
-          if (widget.transaction['categoryId'] != null) {
-            final index = _categories.indexWhere(
-              (c) => c.categoryId == widget.transaction['categoryId'],
-            );
-            if (index != -1) _selectedCategoryIndex = index;
-          } else if (widget.transaction['category'] != null) {
-            final index = _categories.indexWhere(
-              (c) => c.name == widget.transaction['category'],
-            );
-            if (index != -1) _selectedCategoryIndex = index;
-          }
-
-          // Set initial payment method selection
-          if (widget.transaction['paymentMethodId'] != null) {
-            final index = _paymentMethods.indexWhere(
-              (m) => m.paymentMethodId == widget.transaction['paymentMethodId'],
-            );
-            if (index != -1) _selectedPaymentIndex = index;
-          } else if (widget.transaction['paymentMethod'] != null) {
-            final index = _paymentMethods.indexWhere(
-              (m) => m.name == widget.transaction['paymentMethod'],
-            );
-            if (index != -1) _selectedPaymentIndex = index;
-          }
-        });
+      // The first load selects what the expense already has. Later loads, after
+      // managing payment methods, keep what is selected now.
+      final int? categoryId;
+      final int? paymentMethodId;
+      if (_isLoaded) {
+        categoryId = _selectedCategory?.categoryId;
+        paymentMethodId = _selectedPaymentMethod?.paymentMethodId;
+      } else {
+        final original = await _transactionService.getTransactionById(
+          widget.transaction['id'] as int,
+        );
+        categoryId = original?.categoryId;
+        paymentMethodId = original?.paymentMethodId;
       }
+
+      // Removed ones are missing from the lists, so add the one in use back.
+      // Otherwise saving would quietly change it to something else.
+      if (categoryId != null &&
+          !categories.any((c) => c.categoryId == categoryId)) {
+        final removed = await _categoryService.getCategoryById(categoryId);
+        if (removed != null) categories.add(removed);
+      }
+      if (paymentMethodId != null &&
+          !paymentMethods.any((m) => m.paymentMethodId == paymentMethodId)) {
+        final removed = await _paymentMethodService.getPaymentMethodById(
+          paymentMethodId,
+        );
+        if (removed != null) paymentMethods.add(removed);
+      }
+      if (!mounted) return;
+
+      setState(() {
+        _isLoaded = true;
+        _categories = categories;
+        _paymentMethods = paymentMethods;
+        // -1 when the expense has none.
+        _selectedCategoryIndex = categories.indexWhere(
+          (c) => c.categoryId == categoryId,
+        );
+        _selectedPaymentIndex = paymentMethods.indexWhere(
+          (m) => m.paymentMethodId == paymentMethodId,
+        );
+      });
     }
   }
 
   Future<void> _saveExpense() async {
     if (_amountController.text.isEmpty || _userId == null) return;
-    if (_categories.isEmpty || _paymentMethods.isEmpty) return;
+    if (!_isLoaded) return;
 
-    final amount = double.tryParse(_amountController.text) ?? 0.0;
-    final category = _categories[_selectedCategoryIndex];
-    final paymentMethod = _paymentMethods[_selectedPaymentIndex];
+    final amount =
+        double.tryParse(_amountController.text.replaceAll(',', '')) ?? 0.0;
+    if (amount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid amount'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
 
     // We need the original ID to update.
     final transactionId = widget.transaction['id'] as int;
@@ -148,8 +180,8 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
       transactionId: transactionId,
       userId: _userId!,
       amount: amount,
-      categoryId: category.categoryId!,
-      paymentMethodId: paymentMethod.paymentMethodId!,
+      categoryId: _selectedCategory?.categoryId,
+      paymentMethodId: _selectedPaymentMethod?.paymentMethodId,
       transactionDate:
           _selectedDate, // We should update this to use CustomDatePicker result
       note: _noteController.text,
@@ -392,14 +424,7 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
   }
 
   Widget _buildCategorySection(bool isDark) {
-    final hasCategories = _categories.isNotEmpty;
-    final selectedIndex = hasCategories
-        ? (_selectedCategoryIndex >= 0 &&
-                  _selectedCategoryIndex < _categories.length
-              ? _selectedCategoryIndex
-              : 0)
-        : -1;
-    final selectedCategory = hasCategories ? _categories[selectedIndex] : null;
+    final selectedCategory = _selectedCategory;
     const maxVisibleCategories = 8;
     final visibleCategories = _categories.take(maxVisibleCategories).toList();
     if (selectedCategory != null &&

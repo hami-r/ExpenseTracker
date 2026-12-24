@@ -1,28 +1,180 @@
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../utils/loan_calculator.dart';
 
 class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
+  static const int schemaVersion = 14;
+  static const String _fileName = 'expense_tracker.db';
   static Database? _database;
+  static Future<Database>? _opening;
+  static Future<void>? _replacing;
 
   DatabaseHelper._init();
 
   Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDB('expense_tracker.db');
-    return _database!;
+    // Wait for a restore to finish so nobody opens a half-replaced file.
+    while (_replacing != null) {
+      try {
+        await _replacing;
+      } catch (_) {
+        // The caller of replaceWith handles the failure.
+      }
+    }
+    return _open();
   }
 
-  Future<Database> _initDB(String filePath) async {
-    final dbPath = await getDatabasesPath();
-    final path = join(dbPath, filePath);
+  Future<String> get databaseFilePath async =>
+      join(await getDatabasesPath(), _fileName);
+
+  Future<Database> _open() async {
+    final current = _database;
+    if (current != null && current.isOpen) return current;
+    final opening = _opening ??= _initDB();
+    try {
+      return _database = await opening;
+    } finally {
+      if (identical(_opening, opening)) _opening = null;
+    }
+  }
+
+  Future<Database> _initDB() async {
     return await openDatabase(
-      path,
-      version: 13,
+      await databaseFilePath,
+      version: schemaVersion,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
+      // Must run outside the create/upgrade transaction: SQLite silently
+      // ignores this pragma while a transaction is open.
+      onOpen: (db) => db.execute('PRAGMA foreign_keys = ON'),
     );
+  }
+
+  /// Replaces the live database with the backup at [backupPath].
+  ///
+  /// The backup is checked first, and the current data is put back if the
+  /// backup cannot be opened or upgraded.
+  Future<void> replaceWith(String backupPath) async {
+    if (_replacing != null) {
+      throw StateError('A restore is already in progress');
+    }
+    final replacing = _replaceWith(backupPath);
+    _replacing = replacing;
+    try {
+      await replacing;
+    } finally {
+      _replacing = null;
+    }
+  }
+
+  Future<void> _replaceWith(String backupPath) async {
+    final target = await databaseFilePath;
+    final staged = File('$target.restore');
+    final previous = File('$target.previous');
+
+    try {
+      await File(backupPath).copy(staged.path);
+      await _validateBackup(staged);
+
+      final db = await _open();
+      await db.close();
+      _database = null;
+      await File(target).copy(previous.path);
+
+      try {
+        await _deleteSidecars(target);
+        await staged.rename(target);
+        await _open();
+      } catch (_) {
+        final failed = _database;
+        if (failed != null && failed.isOpen) await failed.close();
+        _database = null;
+        await _deleteSidecars(target);
+        await previous.copy(target);
+        await _open();
+        rethrow;
+      }
+      await previous.delete();
+    } finally {
+      if (await staged.exists()) await staged.delete();
+      await _deleteSidecars(staged.path);
+    }
+  }
+
+  Future<void> _deleteSidecars(String path) async {
+    for (final suffix in ['-journal', '-wal', '-shm']) {
+      final file = File('$path$suffix');
+      if (await file.exists()) await file.delete();
+    }
+  }
+
+  Future<void> _validateBackup(File file) async {
+    const notABackup = FormatException(
+      'This file is not an Expense Tracker backup',
+    );
+    final reader = await file.open();
+    final List<int> header;
+    try {
+      header = await reader.read(16);
+    } finally {
+      await reader.close();
+    }
+    if (String.fromCharCodes(header) != 'SQLite format 3\u0000') {
+      throw notABackup;
+    }
+
+    final db = await openDatabase(
+      file.path,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final version = await db.getVersion();
+      if (version > schemaVersion) {
+        throw const FormatException(
+          'This backup was made by a newer version of the app',
+        );
+      }
+      final tables = (await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      )).map((row) => row['name']).toSet();
+      const required = {
+        'users',
+        'categories',
+        'payment_methods',
+        'transactions',
+        'split_items',
+        'loans',
+      };
+      if (version < 1 || !tables.containsAll(required)) throw notABackup;
+
+      final check = await db.rawQuery('PRAGMA quick_check');
+      if (check.length != 1 || check.first.values.first != 'ok') {
+        throw const FormatException('This backup file is damaged');
+      }
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// Gives a profile a Cash method so expenses can be saved straight away.
+  static Future<void> insertDefaultPaymentMethod(
+    DatabaseExecutor db, {
+    required int userId,
+    required int profileId,
+  }) async {
+    await db.insert('payment_methods', {
+      'user_id': userId,
+      'profile_id': profileId,
+      'name': 'Cash',
+      'type': 'Cash',
+      'icon_name': 'account_balance_wallet_rounded',
+      'color_hex': '#10B981',
+      'is_primary': 1,
+      'is_active': 1,
+      'display_order': 1,
+    });
   }
 
   Future<bool> _columnExists(
@@ -272,6 +424,52 @@ class DatabaseHelper {
         );
       }
     }
+
+    if (oldVersion < 14) {
+      await _rebuildBudgetsTable(db);
+      await _addMissingPaymentMethods(db);
+    }
+  }
+
+  /// Databases created before v5 kept UNIQUE(user, category, month, year), so
+  /// one profile's budget replaced another's. SQLite cannot alter a constraint,
+  /// so the table is rebuilt with profile_id included.
+  Future<void> _rebuildBudgetsTable(Database db) async {
+    await db.execute('ALTER TABLE budgets RENAME TO budgets_old');
+    await db.execute('DROP INDEX IF EXISTS idx_budgets_user_month_year');
+    await db.execute('DROP INDEX IF EXISTS idx_budgets_profile');
+    await _createBudgetsTable(db);
+    await db.execute('''
+      INSERT INTO budgets (
+        budget_id, user_id, category_id, amount, month, year, profile_id,
+        created_at, updated_at
+      )
+      SELECT
+        budget_id, user_id, category_id, amount, month, year,
+        COALESCE(profile_id, 1), created_at, updated_at
+      FROM budgets_old
+    ''');
+    await db.execute('DROP TABLE budgets_old');
+  }
+
+  Future<void> _addMissingPaymentMethods(Database db) async {
+    final profiles = await db.rawQuery('''
+      SELECT p.profile_id, p.user_id
+      FROM profiles p
+      WHERE NOT EXISTS (
+        SELECT 1 FROM payment_methods pm
+        WHERE pm.profile_id = p.profile_id
+          AND pm.user_id = p.user_id
+          AND pm.is_active = 1
+      )
+    ''');
+    for (final profile in profiles) {
+      await insertDefaultPaymentMethod(
+        db,
+        userId: profile['user_id'] as int,
+        profileId: profile['profile_id'] as int,
+      );
+    }
   }
 
   Future<void> _backfillLoanSnapshots(Database db) async {
@@ -342,9 +540,6 @@ class DatabaseHelper {
   }
 
   Future<void> _createDB(Database db, int version) async {
-    // Enable foreign key constraints
-    await db.execute('PRAGMA foreign_keys = ON');
-
     // 1. Currencies Table
     await db.execute('''
       CREATE TABLE currencies (
@@ -759,29 +954,7 @@ class DatabaseHelper {
     );
 
     // 15. Budgets Table
-    await db.execute('''
-      CREATE TABLE budgets (
-        budget_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        category_id INTEGER,
-        amount REAL NOT NULL,
-        month INTEGER NOT NULL,
-        year INTEGER NOT NULL,
-        profile_id INTEGER DEFAULT 1,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-        FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE CASCADE,
-        UNIQUE(user_id, category_id, month, year, profile_id)
-      )
-    ''');
-
-    await db.execute(
-      'CREATE INDEX idx_budgets_user_month_year ON budgets(user_id, month, year)',
-    );
-    await db.execute(
-      'CREATE INDEX idx_budgets_profile ON budgets(profile_id, month, year)',
-    );
+    await _createBudgetsTable(db);
 
     // 15. Profiles Table
     await db.execute('''
@@ -822,6 +995,32 @@ class DatabaseHelper {
 
     // Seed default data
     await _seedDefaultData(db);
+  }
+
+  Future<void> _createBudgetsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE budgets (
+        budget_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        category_id INTEGER,
+        amount REAL NOT NULL,
+        month INTEGER NOT NULL,
+        year INTEGER NOT NULL,
+        profile_id INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+        FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE CASCADE,
+        UNIQUE(user_id, category_id, month, year, profile_id)
+      )
+    ''');
+
+    await db.execute(
+      'CREATE INDEX idx_budgets_user_month_year ON budgets(user_id, month, year)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_budgets_profile ON budgets(profile_id, month, year)',
+    );
   }
 
   Future<void> _seedDefaultData(Database db) async {
@@ -903,6 +1102,7 @@ class DatabaseHelper {
       'country_code': 'IN',
       'is_active': 1,
     });
+    await insertDefaultPaymentMethod(db, userId: 1, profileId: 1);
 
     // Seed default categories for user_id = 1
     final categories = [
@@ -1092,5 +1292,6 @@ class DatabaseHelper {
   Future<void> close() async {
     final db = await database;
     await db.close();
+    _database = null;
   }
 }
