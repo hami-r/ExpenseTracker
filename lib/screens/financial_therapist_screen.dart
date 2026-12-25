@@ -231,7 +231,7 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
            FROM budgets b
            LEFT JOIN categories c ON b.category_id = c.category_id
            WHERE b.user_id = ? AND b.month = ? AND b.year = ?
-             AND b.profile_id = ?''',
+             AND b.profile_id = ? AND b.category_id IS NOT NULL''',
         [user.userId, now.month, now.year, profileId],
       );
 

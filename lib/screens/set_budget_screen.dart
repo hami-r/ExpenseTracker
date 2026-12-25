@@ -41,6 +41,9 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
 
   final Map<int, TextEditingController> _categoryControllers = {};
 
+  /// Categories that had a limit when this screen opened.
+  final Set<int> _saved = {};
+
   @override
   void initState() {
     super.initState();
@@ -58,9 +61,8 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             .where((b) => b.categoryId == cat.categoryId)
             .firstOrNull;
 
-        final amount = b != null && b.amount > 0
-            ? b.amount
-            : widget.suggested[cat.categoryId];
+        if (b != null) _saved.add(cat.categoryId!);
+        final amount = b?.amount ?? widget.suggested[cat.categoryId];
         if (amount != null) {
           activeCategories.add(cat);
           final ctrl = TextEditingController(text: amountToInput(amount));
@@ -103,6 +105,20 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             );
           }
         }
+      }
+    }
+
+    // Closed with X, or left without an amount.
+    for (final categoryId in _saved) {
+      final text = _categoryControllers[categoryId]?.text.trim() ?? '';
+      if (text.isEmpty) {
+        await _budgetService.removeBudget(
+          widget.userId,
+          categoryId,
+          widget.month,
+          widget.year,
+          profileId: profileId,
+        );
       }
     }
 

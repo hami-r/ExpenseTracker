@@ -4,10 +4,12 @@ import 'package:expense_tracker_ai/database/database_helper.dart';
 import 'package:expense_tracker_ai/database/services/all_transactions_service.dart';
 import 'package:expense_tracker_ai/database/services/budget_service.dart';
 import 'package:expense_tracker_ai/database/services/transaction_service.dart';
+import 'package:expense_tracker_ai/models/budget.dart';
 import 'package:expense_tracker_ai/models/month_status.dart';
 import 'package:expense_tracker_ai/providers/profile_provider.dart';
 import 'package:expense_tracker_ai/providers/theme_provider.dart';
 import 'package:expense_tracker_ai/screens/home_screen.dart';
+import 'package:expense_tracker_ai/screens/set_budget_screen.dart';
 import 'package:expense_tracker_ai/providers/app_lock_controller.dart';
 import 'package:expense_tracker_ai/utils/amount_format.dart';
 import 'package:flutter/material.dart';
@@ -295,6 +297,121 @@ void main() {
       final rows = await db.query('budgets', where: 'month = 12');
       expect(rows, hasLength(1));
     });
+  });
+
+  group('removing a limit', () {
+    final service = BudgetService();
+
+    Future<void> limit(int category, int month, {int profile = 1}) =>
+        service.saveBudget(
+          Budget(
+            userId: user,
+            profileId: profile,
+            categoryId: category,
+            amount: 500,
+            month: month,
+            year: 2026,
+          ),
+        );
+
+    Future<List<int?>> limits(int month, {int year = 2026}) async => [
+      for (final b in await service.getBudgets(user, month, year, profileId: 1))
+        if (b.categoryId != null) b.categoryId,
+    ];
+
+    test('keeps earlier months and other categories', () async {
+      await limit(food, 10);
+      await limit(travel, 10);
+      await limits(11);
+      await limits(12);
+      await service.removeBudget(user, food, 11, 2026, profileId: 1);
+      expect(await limits(10), [food, travel]);
+      expect(await limits(11), [travel]);
+      expect(await limits(12), [travel]);
+    });
+
+    test('of the only category does not come back', () async {
+      await limit(food, 11);
+      await limits(12);
+      await service.removeBudget(user, food, 12, 2026, profileId: 1);
+      expect(await limits(11), [food]);
+      expect(await limits(12), isEmpty);
+      expect(await limits(1, year: 2027), isEmpty);
+      await limit(travel, 12);
+      expect(await limits(12), [travel]);
+      expect(await limits(1, year: 2027), [travel]);
+    });
+
+    test('leaves other profiles alone', () async {
+      final db = await helper.database;
+      final other = await db.insert('profiles', {
+        'user_id': user,
+        'name': 'Other',
+      });
+      await limit(food, 12);
+      await limit(food, 12, profile: other);
+      await service.removeBudget(user, food, 12, 2026, profileId: 1);
+      final rows = await db.query('budgets', where: 'category_id IS NOT NULL');
+      expect(rows.map((r) => r['profile_id']), [other]);
+    });
+
+    for (final close in [true, false]) {
+      testWidgets(
+        close ? 'by pressing X and saving' : 'by clearing the amount',
+        (tester) async {
+          Future<void> settle() async {
+            for (var i = 0; i < 8; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 20)),
+              );
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+          }
+
+          SharedPreferences.setMockInitialValues({});
+          final budgets = (await tester.runAsync(() async {
+            await limit(food, 12);
+            await limit(travel, 12);
+            return service.getBudgets(user, 12, 2026, profileId: 1);
+          }))!;
+          await tester.pumpWidget(
+            ChangeNotifierProvider(
+              create: (_) => ProfileProvider(),
+              child: MaterialApp(
+                home: SetBudgetScreen(
+                  userId: user,
+                  month: 12,
+                  year: 2026,
+                  existingBudgets: budgets,
+                ),
+              ),
+            ),
+          );
+          await settle();
+          expect(find.byType(TextField), findsNWidgets(2));
+          final card = find
+              .ancestor(of: find.text('Snacks'), matching: find.byType(Row))
+              .first;
+          if (close) {
+            await tester.tap(
+              find.descendant(
+                of: card,
+                matching: find.byIcon(Icons.close_rounded),
+              ),
+            );
+          } else {
+            await tester.enterText(
+              find.descendant(of: card, matching: find.byType(TextField)),
+              '',
+            );
+          }
+          await tester.pump();
+          await tester.tap(find.text('Save budget'));
+          await settle();
+          expect(await tester.runAsync(() => limits(12)), [travel]);
+        },
+      );
+    }
   });
 
   // An overflow anywhere fails these.

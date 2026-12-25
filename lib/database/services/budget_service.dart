@@ -128,6 +128,60 @@ class BudgetService {
     }
   }
 
+  /// Removes the limit of a category from this month and any later month that
+  /// already has its own copy. Earlier months keep theirs.
+  Future<void> removeBudget(
+    int userId,
+    int categoryId,
+    int month,
+    int year, {
+    required int profileId,
+  }) async {
+    final db = await _dbHelper.database;
+    await db.transaction((txn) async {
+      const from =
+          'user_id = ? AND profile_id = ? AND (year > ? OR (year = ? AND month >= ?))';
+      final fromArgs = [userId, profileId, year, year, month];
+      final months = await txn.query(
+        'budgets',
+        distinct: true,
+        columns: ['month', 'year'],
+        where: '$from AND category_id = ?',
+        whereArgs: [...fromArgs, categoryId],
+      );
+      await txn.delete(
+        'budgets',
+        where: '$from AND category_id = ?',
+        whereArgs: [...fromArgs, categoryId],
+      );
+
+      // A month with no rows copies the budgets of an earlier month, which
+      // would bring the limit back. An empty overall row keeps it empty.
+      for (final row in months) {
+        final left = await txn.query(
+          'budgets',
+          where: 'user_id = ? AND profile_id = ? AND month = ? AND year = ?',
+          whereArgs: [userId, profileId, row['month'], row['year']],
+          limit: 1,
+        );
+        if (left.isNotEmpty) continue;
+        final now = DateTime.now();
+        await txn.insert(
+          'budgets',
+          Budget(
+            userId: userId,
+            profileId: profileId,
+            amount: 0,
+            month: row['month'] as int,
+            year: row['year'] as int,
+            createdAt: now,
+            updatedAt: now,
+          ).toMap(),
+        );
+      }
+    });
+  }
+
   // Fetch budgets for a given user, month, and year.
   // Performs the auto-carry-over cloning if nothing exists for this month.
   Future<List<Budget>> getBudgets(
