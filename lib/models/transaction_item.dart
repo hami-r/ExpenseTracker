@@ -28,6 +28,7 @@ class TransactionItem {
   final String? paymentMethodName;
   final String? categoryName; // For expenses
   final String? colorHex; // For category color
+  final String? iconName; // For category icon
 
   TransactionItem({
     required this.id,
@@ -46,5 +47,6 @@ class TransactionItem {
     this.paymentMethodName,
     this.categoryName,
     this.colorHex,
+    this.iconName,
   });
 }

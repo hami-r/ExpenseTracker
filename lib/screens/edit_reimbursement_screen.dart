@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../utils/amount_format.dart';
 import '../widgets/custom_date_picker.dart';
 
 import '../models/reimbursement.dart';
@@ -44,7 +45,7 @@ class _EditReimbursementScreenState extends State<EditReimbursementScreen> {
       if (reimbursement != null && mounted) {
         setState(() {
           _reimbursement = reimbursement;
-          _amountController.text = reimbursement.amount.toStringAsFixed(0);
+          _amountController.text = amountToInput(reimbursement.amount);
           _recipientController.text = reimbursement.sourceName;
           _noteController.text = reimbursement.notes ?? '';
           if (reimbursement.category != null &&
@@ -374,7 +375,9 @@ class _EditReimbursementScreenState extends State<EditReimbursementScreen> {
                         : const Color(0xFFe2e8f0),
                   ),
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 textAlign: TextAlign.center,
               ),
             ),

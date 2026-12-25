@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/amount_format.dart';
 import '../models/iou.dart';
 import '../models/iou_payment.dart';
 import '../database/services/iou_service.dart';
@@ -307,9 +308,8 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
 
   Widget _buildRepaymentInfo(bool isDark) {
     if (_iou == null) return const SizedBox.shrink();
-    final NumberFormat currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final MoneyFormat currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final double remainingDue = _iou!.amount - _iou!.totalPaid;
 
@@ -385,7 +385,9 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
                 child: TextField(
                   controller: _amountController,
                   enabled: !_isFullyPaid,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   inputFormatters: [
                     FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                   ],
@@ -506,8 +508,9 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
                   setState(() {
                     _isFullyPaid = value;
                     if (value && _iou != null) {
-                      _amountController.text = (_iou!.amount - _iou!.totalPaid)
-                          .toStringAsFixed(0);
+                      _amountController.text = amountToInput(
+                        _iou!.amount - _iou!.totalPaid,
+                      );
                     }
                     _updateCalculations();
                   });
@@ -604,9 +607,8 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
   }
 
   Widget _buildProjectionCard(bool isDark) {
-    final NumberFormat currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final MoneyFormat currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Container(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../utils/amount_format.dart';
 import '../widgets/custom_date_picker.dart';
 import '../models/receivable.dart';
 import '../models/receivable_payment.dart';
@@ -350,7 +351,9 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
                         : const Color(0xFFe2e8f0),
                   ),
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                 ],
@@ -505,7 +508,7 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
                       Text(
                         'Clears remaining balance completely',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w500,
                           color: isDark
                               ? const Color(0xFF94a3b8)
@@ -525,9 +528,7 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
                       final remainingBalance =
                           _receivable!.principalAmount -
                           _receivable!.totalReceived;
-                      _amountController.text = remainingBalance.toStringAsFixed(
-                        0,
-                      );
+                      _amountController.text = amountToInput(remainingBalance);
                     }
                   });
                 },
@@ -546,9 +547,8 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
   Widget _buildSummaryCard(bool isDark) {
     if (_receivable == null) return const SizedBox.shrink();
 
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final previousBalance =
         _receivable!.principalAmount - _receivable!.totalReceived;

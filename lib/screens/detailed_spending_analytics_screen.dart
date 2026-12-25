@@ -6,6 +6,7 @@ import '../database/services/analytics_service.dart';
 import '../utils/color_helper.dart';
 import '../utils/icon_helper.dart';
 import 'package:provider/provider.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 
 class DetailedSpendingAnalyticsScreen extends StatefulWidget {
@@ -42,6 +43,7 @@ class _DetailedSpendingAnalyticsScreenState
         userId,
         _selectedDateRange.start,
         _selectedDateRange.end,
+        profileId: context.read<ProfileProvider>().activeProfileId,
       );
 
       final totalSpending = categorySpending.values.fold(
@@ -327,7 +329,9 @@ class _DetailedSpendingAnalyticsScreenState
                       ),
                     ),
                     Text(
-                      '${context.watch<ProfileProvider>().currencySymbol}${category['amount'].toStringAsFixed(1)}',
+                      MoneyFormat(
+                        context.watch<ProfileProvider>().currencySymbol,
+                      ).format(category['amount'] as num),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -458,7 +462,7 @@ class DonutChartPainter extends CustomPainter {
     // Draw total amount
     final amountPainter = TextPainter(
       text: TextSpan(
-        text: '$currencySymbol${totalAmount.toStringAsFixed(1)}',
+        text: MoneyFormat(currencySymbol).format(totalAmount),
         style: const TextStyle(
           fontSize: 30,
           fontWeight: FontWeight.bold,

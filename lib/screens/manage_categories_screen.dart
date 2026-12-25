@@ -386,7 +386,7 @@ class _ManageCategoriesScreenState extends State<ManageCategoriesScreen> {
                               Text(
                                 'ALL CATEGORIES',
                                 style: TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w600,
                                   letterSpacing: 1.5,
                                   color: isDark

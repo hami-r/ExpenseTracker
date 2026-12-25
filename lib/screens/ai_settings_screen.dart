@@ -1,7 +1,13 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../services/ai_consent_service.dart';
+import '../database/services/ai_service.dart';
+import '../database/services/category_service.dart';
+import '../database/services/payment_method_service.dart';
+import '../services/api_key_store.dart';
+import '../services/entry_engine.dart';
+import '../widgets/ai_consent_dialog.dart';
 import '../widgets/delete_confirmation_dialog.dart';
+import '../widgets/entry_engine_picker.dart';
 
 class AISettingsScreen extends StatefulWidget {
   const AISettingsScreen({super.key});
@@ -14,6 +20,12 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
   final TextEditingController _newKeyNameController = TextEditingController();
   final TextEditingController _newKeyValueController = TextEditingController();
 
+  final _keyStore = const ApiKeyStore();
+  final _consentService = AiConsentService();
+  bool _dataSharingAllowed = false;
+  bool _isTesting = false;
+  EntryEngine _engine = EntryEngine.offline;
+
   List<Map<String, dynamic>> _apiKeys = [];
   String? _activeKeyId;
 
@@ -24,36 +36,73 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
   }
 
   Future<void> _loadSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    final keysJson = prefs.getString('ai_api_keys_list') ?? '[]';
-    final List<dynamic> decoded = jsonDecode(keysJson);
+    final consent = await _consentService.isGranted();
+    final engine = await EntryEngine.load();
+    if (mounted) {
+      setState(() {
+        _dataSharingAllowed = consent;
+        _engine = engine;
+      });
+    }
+    try {
+      final saved = await _keyStore.load();
+      if (!mounted) return;
+      setState(() {
+        _apiKeys = [...saved.keys];
+        _activeKeyId = saved.activeId;
+      });
+    } catch (e) {
+      debugPrint('Could not load API keys: ${e.runtimeType}');
+      _showError('Could not read your saved API keys');
+    }
+  }
 
-    setState(() {
-      _apiKeys = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
-      _activeKeyId = prefs.getString('active_ai_key_id');
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: Colors.red),
+    );
+  }
 
-      // Fallback for old single key storage if it exists and list is empty
-      final oldKey = prefs.getString('gemini_api_key');
-      if (oldKey != null && oldKey.isNotEmpty && _apiKeys.isEmpty) {
-        final id = DateTime.now().millisecondsSinceEpoch.toString();
-        _apiKeys.add({'id': id, 'name': 'Default Key', 'key': oldKey});
-        _activeKeyId = id;
+  Future<void> _setDataSharing(bool allowed) async {
+    if (allowed) {
+      allowed = await ensureAiConsent(context, alwaysAsk: true);
+    } else {
+      await _consentService.setGranted(false);
+    }
+    if (mounted) setState(() => _dataSharingAllowed = allowed);
+  }
+
+  Future<void> _testKey() async {
+    final allowed = await ensureAiConsent(context, alwaysAsk: true);
+    if (!mounted) return;
+    setState(() => _dataSharingAllowed = allowed);
+    if (!allowed) return;
+    setState(() => _isTesting = true);
+    try {
+      await AIService(
+        CategoryService(),
+        PaymentMethodService(),
+      ).testConnection();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Your key works. Google AI answered.')),
+        );
       }
-    });
+    } catch (e) {
+      _showError('$e');
+    } finally {
+      if (mounted) setState(() => _isTesting = false);
+    }
   }
 
   Future<void> _saveSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    await prefs.setString('ai_api_keys_list', jsonEncode(_apiKeys));
-    if (_activeKeyId != null) {
-      await prefs.setString('active_ai_key_id', _activeKeyId!);
-      // Maintain backward compatibility for the currently active key
-      final activeKey = _apiKeys.firstWhere(
-        (k) => k['id'] == _activeKeyId,
-        orElse: () => {'key': ''},
-      )['key'];
-      await prefs.setString('gemini_api_key', activeKey);
+    try {
+      await _keyStore.save(ApiKeys(keys: _apiKeys, activeId: _activeKeyId));
+    } catch (e) {
+      debugPrint('Could not save API keys: ${e.runtimeType}');
+      _showError('Could not save your API keys');
+      return;
     }
 
     if (mounted) {
@@ -116,6 +165,9 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
               const SizedBox(height: 16),
               TextField(
                 controller: _newKeyValueController,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
                 decoration: InputDecoration(
                   labelText: 'API Key',
                   labelStyle: TextStyle(
@@ -167,7 +219,7 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
                     _newKeyValueController.clear();
                   });
                   Navigator.pop(context);
-                  _saveSettings(); // Auto-save to SharedPreferences
+                  _saveSettings();
                 }
               },
               child: Text(keyToEdit == null ? 'Add' : 'Save'),
@@ -192,7 +244,7 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
         _activeKeyId = _apiKeys.isNotEmpty ? _apiKeys.first['id'] : null;
       }
     });
-    _saveSettings(); // Auto-save to SharedPreferences
+    _saveSettings();
   }
 
   @override
@@ -238,12 +290,66 @@ class _AISettingsScreenState extends State<AISettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Text(
+                          'Read text, voice and receipts with',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 12),
+                        EntryEnginePicker(
+                          value: _engine,
+                          onChanged: (engine) {
+                            setState(() => _engine = engine);
+                            engine.save();
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'On phone works without internet and keeps your '
+                          'entries private. Google AI understands more, needs '
+                          'your API key, and sends the entry to Google. The '
+                          'Financial Therapist always uses Google AI.',
+                          style: TextStyle(fontSize: 12, height: 1.4),
+                        ),
+                        const SizedBox(height: 24),
                         _buildHeroCard(isDark, primaryColor, surfaceColor),
                         const SizedBox(height: 32),
                         _buildKeysListSection(
                           isDark,
                           primaryColor,
                           surfaceColor,
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _apiKeys.isEmpty || _isTesting
+                                ? null
+                                : _testKey,
+                            icon: _isTesting
+                                ? const SizedBox.square(
+                                    dimension: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.wifi_tethering_rounded),
+                            label: Text(_isTesting ? 'Testing...' : 'Test key'),
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        Material(
+                          color: surfaceColor,
+                          borderRadius: BorderRadius.circular(24),
+                          clipBehavior: Clip.antiAlias,
+                          child: SwitchListTile(
+                            title: const Text('Share data with Gemini'),
+                            subtitle: const Text(
+                              'Needed for AI features. When off, nothing is '
+                              'sent to Google.',
+                            ),
+                            value: _dataSharingAllowed,
+                            onChanged: _setDataSharing,
+                          ),
                         ),
                         const SizedBox(height: 32),
                       ],

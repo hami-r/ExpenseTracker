@@ -37,10 +37,18 @@ class ProfileService {
     return Profile.fromMap(rows.first);
   }
 
-  /// Creates a new profile and returns its ID.
+  /// Creates a new profile, with a default Cash method, and returns its ID.
   Future<int> createProfile(Profile profile) async {
     final db = await _dbHelper.database;
-    return await db.insert('profiles', profile.toMap());
+    return await db.transaction((txn) async {
+      final profileId = await txn.insert('profiles', profile.toMap());
+      await DatabaseHelper.insertDefaultPaymentMethod(
+        txn,
+        userId: profile.userId,
+        profileId: profileId,
+      );
+      return profileId;
+    });
   }
 
   /// Updates an existing profile's name, currency, and country.
@@ -80,14 +88,32 @@ class ProfileService {
     });
   }
 
-  /// Hard deletes a profile. Caller should guard against deleting the active one.
+  // profile_id has no foreign key, so these are removed explicitly. Their child
+  // rows (split items and repayments) go with them through ON DELETE CASCADE.
+  static const _profileTables = [
+    'transactions',
+    'credit_card_bills',
+    'budgets',
+    'loans',
+    'ious',
+    'receivables',
+    'reimbursements',
+    'ai_history',
+    'payment_methods',
+  ];
+
+  /// Hard deletes a profile and everything recorded in it. Caller should guard against deleting the active one.
   Future<void> deleteProfile(int profileId) async {
     final db = await _dbHelper.database;
-    await db.delete(
-      'profiles',
-      where: 'profile_id = ?',
-      whereArgs: [profileId],
-    );
+    await db.transaction((txn) async {
+      for (final table in [..._profileTables, 'profiles']) {
+        await txn.delete(
+          table,
+          where: 'profile_id = ?',
+          whereArgs: [profileId],
+        );
+      }
+    });
   }
 
   /// Returns all currencies available for selection.

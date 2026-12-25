@@ -15,20 +15,41 @@ class AllTransactionsService {
     return int.tryParse(value.toString());
   }
 
-  Future<List<TransactionItem>> getTransactions({
-    int limit = 20,
-    int offset = 0,
-    TransactionSortOption sortOption = TransactionSortOption.dateDesc,
+  /// The FROM and WHERE parts shared by the list and its total.
+  (String, List<Object?>) _matching({
     List<TransactionType>? typeFilter,
     int? profileId,
-  }) async {
-    final db = await _dbHelper.database;
-
-    String typeFilterClause = '';
+    String search = '',
+  }) {
+    final conditions = <String>[];
+    final args = <Object?>[];
     if (typeFilter != null && typeFilter.isNotEmpty) {
       final types = typeFilter.map((e) => "'${e.name}'").join(',');
-      typeFilterClause = 'WHERE type IN ($types)';
+      conditions.add('type IN ($types)');
     }
+    // Every word has to be found somewhere, so "milk dmart" finds
+    // "Milk at DMart".
+    for (final word in search.trim().split(RegExp(r'\s+'))) {
+      if (word.isEmpty) continue;
+      final pattern =
+          '%${word.replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}')}%';
+      const columns = [
+        'title',
+        'subtitle',
+        'note',
+        'category_name',
+        'payment_method_name',
+      ];
+      conditions.add(
+        '(${columns.map((c) => "$c LIKE ? ESCAPE '\\'").join(' OR ')} '
+        "OR (type = 'expense' AND id IN (SELECT transaction_id "
+        "FROM split_items WHERE name LIKE ? ESCAPE '\\')))",
+      );
+      args.addAll(List.filled(columns.length + 1, pattern));
+    }
+    final whereClause = conditions.isEmpty
+        ? ''
+        : 'WHERE ${conditions.join(' AND ')}';
 
     // Profile clauses (qualified per query to avoid ambiguous column names)
     final p = profileId;
@@ -45,7 +66,7 @@ class AllTransactionsService {
         ? ' AND receivables.profile_id = $p'
         : '';
     final String reimbursementsProfileClause = p != null
-        ? ' WHERE reimbursements.profile_id = $p'
+        ? ' AND reimbursements.profile_id = $p'
         : '';
 
     final transactionsQuery =
@@ -140,7 +161,7 @@ class AllTransactionsService {
         'paid' as status
       FROM loan_payments lp
       JOIN loans l ON lp.loan_id = l.loan_id
-      ${p != null ? 'WHERE l.profile_id = $p' : ''}
+      WHERE l.is_deleted = 0${p != null ? ' AND l.profile_id = $p' : ''}
     ''';
 
     final iousQuery =
@@ -187,7 +208,7 @@ class AllTransactionsService {
         'paid' as status
       FROM iou_payments ip
       JOIN ious i ON ip.iou_id = i.iou_id
-      ${p != null ? 'WHERE i.profile_id = $p' : ''}
+      WHERE i.is_deleted = 0${p != null ? ' AND i.profile_id = $p' : ''}
     ''';
 
     final receivablesQuery =
@@ -234,7 +255,7 @@ class AllTransactionsService {
         'paid' as status
       FROM receivable_payments rp
       JOIN receivables r ON rp.receivable_id = r.receivable_id
-      ${p != null ? 'WHERE r.profile_id = $p' : ''}
+      WHERE r.is_deleted = 0${p != null ? ' AND r.profile_id = $p' : ''}
     ''';
 
     final reimbursementsQuery =
@@ -257,7 +278,7 @@ class AllTransactionsService {
         '#F59E0B' as color_hex,
         status as status
       FROM reimbursements
-      $reimbursementsProfileClause
+      WHERE is_deleted = 0$reimbursementsProfileClause
     ''';
 
     final reimbursementPaymentsQuery =
@@ -281,12 +302,12 @@ class AllTransactionsService {
         'paid' as status
       FROM reimbursement_payments rp
       JOIN reimbursements r ON rp.reimbursement_id = r.reimbursement_id
-      ${p != null ? 'WHERE r.profile_id = $p' : ''}
+      WHERE r.is_deleted = 0${p != null ? ' AND r.profile_id = $p' : ''}
     ''';
 
-    final fullQuery =
+    final from =
         '''
-      SELECT * FROM (
+      FROM (
         $transactionsQuery
         UNION ALL
         $loansQuery
@@ -305,13 +326,59 @@ class AllTransactionsService {
         UNION ALL
         $reimbursementPaymentsQuery
       ) as combined_transactions
-      $typeFilterClause
-      ORDER BY ${_getOrderByClause(sortOption)}
-      LIMIT $limit OFFSET $offset
+      $whereClause
     ''';
+    return (from, args);
+  }
+
+  /// How many entries match, and how much was spent on the expenses in them.
+  Future<({int count, double spent})> getTotals({
+    List<TransactionType>? typeFilter,
+    int? profileId,
+    String search = '',
+  }) async {
+    final db = await _dbHelper.database;
+    final (from, args) = _matching(
+      typeFilter: typeFilter,
+      profileId: profileId,
+      search: search,
+    );
+    final rows = await db.rawQuery('''
+      SELECT COUNT(*) AS matches,
+        SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS spent
+      $from
+    ''', args);
+    return (
+      count: rows.single['matches'] as int,
+      spent: (rows.single['spent'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  Future<List<TransactionItem>> getTransactions({
+    int limit = 20,
+    int offset = 0,
+    TransactionSortOption sortOption = TransactionSortOption.dateDesc,
+    List<TransactionType>? typeFilter,
+    int? profileId,
+    String search = '',
+  }) async {
+    final db = await _dbHelper.database;
+    final (from, args) = _matching(
+      typeFilter: typeFilter,
+      profileId: profileId,
+      search: search,
+    );
 
     try {
-      final List<Map<String, dynamic>> results = await db.rawQuery(fullQuery);
+      final List<Map<String, dynamic>> results = await db.rawQuery('''
+        SELECT *,
+          (SELECT icon_name FROM categories
+            WHERE categories.category_id = combined_transactions.category_id
+          ) AS icon_name
+        $from
+        ORDER BY ${_getOrderByClause(sortOption)}
+        LIMIT $limit OFFSET $offset
+      ''', args);
 
       return results.map((row) {
         return TransactionItem(
@@ -331,6 +398,7 @@ class AllTransactionsService {
           paymentMethodName: row['payment_method_name'] as String?,
           categoryName: row['category_name'] as String?,
           colorHex: row['color_hex'] as String?,
+          iconName: row['icon_name'] as String?,
         );
       }).toList();
     } catch (e) {

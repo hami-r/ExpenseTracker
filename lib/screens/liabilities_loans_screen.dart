@@ -13,6 +13,7 @@ import '../database/services/iou_service.dart';
 import '../database/services/user_service.dart';
 import '../providers/profile_provider.dart';
 import '../models/loan.dart';
+import '../utils/amount_format.dart';
 import '../models/iou.dart';
 
 class LiabilitiesLoansScreen extends StatefulWidget {
@@ -105,7 +106,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
 
       double totalDebt = 0;
       for (var loan in loans) {
-        totalDebt += (loan.principalAmount - loan.totalPaid);
+        totalDebt += loan.remainingPayable;
       }
 
       for (var iou in ious) {
@@ -136,9 +137,8 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Scaffold(
@@ -373,8 +373,9 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                                 )
                               else
                                 ..._loans.map((loan) {
-                                  final progress = loan.principalAmount > 0
-                                      ? loan.totalPaid / loan.principalAmount
+                                  final progress = loan.totalPayable > 0
+                                      ? (loan.totalPaid / loan.totalPayable)
+                                            .clamp(0.0, 1.0)
                                       : 0.0;
                                   final formattedNextDue = _formatLoanDueLabel(
                                     loan,
@@ -390,7 +391,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                                       subtitle:
                                           '${loan.loanType} • ${loan.interestRate}%',
                                       amount: currencyFormat.format(
-                                        loan.principalAmount,
+                                        loan.totalPayable,
                                       ),
                                       repaidAmount: currencyFormat.format(
                                         loan.totalPaid,
@@ -643,7 +644,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                           Text(
                             subtitle,
                             style: const TextStyle(
-                              fontSize: 10,
+                              fontSize: 11,
                               fontWeight: FontWeight.w600,
                               color: Color(0xFF94a3b8),
                             ),
@@ -668,7 +669,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                       const Text(
                         'Total',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           color: Color(0xFF94a3b8),
                         ),
                       ),
@@ -686,7 +687,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                   Text(
                     'Repaid: $repaidAmount',
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: Color(0xFF64748b),
                     ),
@@ -694,7 +695,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                   Text(
                     '${(progress * 100).toInt()}%',
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: Color(0xFF64748b),
                     ),
@@ -754,7 +755,7 @@ class _LiabilitiesLoansScreenState extends State<LiabilitiesLoansScreen> {
                             TextSpan(
                               text: 'Next Due: ',
                               style: const TextStyle(
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: Color(0xFF475569),
                               ),

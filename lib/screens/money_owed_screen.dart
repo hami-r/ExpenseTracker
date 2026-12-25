@@ -12,6 +12,7 @@ import '../database/services/reimbursement_service.dart';
 import '../database/services/user_service.dart';
 import '../providers/profile_provider.dart';
 import '../models/receivable.dart';
+import '../utils/amount_format.dart';
 import '../models/reimbursement.dart';
 
 class MoneyOwedScreen extends StatefulWidget {
@@ -84,9 +85,8 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Scaffold(
@@ -370,7 +370,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
     );
   }
 
-  Widget _buildTotalReceivableCard(bool isDark, NumberFormat currencyFormat) {
+  Widget _buildTotalReceivableCard(bool isDark, MoneyFormat currencyFormat) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(24),
@@ -520,7 +520,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
                               Text(
                                 type,
                                 style: const TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w600,
                                   color: Color(0xFF94a3b8),
                                 ),
@@ -545,7 +545,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
                             const Text(
                               'Total',
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: 11,
                                 color: Color(0xFF94a3b8),
                               ),
                             ),
@@ -560,7 +560,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
                         Text(
                           '$receivedLabel: $received',
                           style: const TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: Color(0xFF64748b),
                           ),
@@ -568,7 +568,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
                         Text(
                           '${(percentage * 100).toInt()}%',
                           style: const TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: Color(0xFF64748b),
                           ),
@@ -630,7 +630,7 @@ class _MoneyOwedScreenState extends State<MoneyOwedScreen> {
                             TextSpan(
                               text: 'Expected By: ',
                               style: const TextStyle(
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: Color(0xFF64748b),
                               ),

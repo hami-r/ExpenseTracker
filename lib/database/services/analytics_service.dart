@@ -1,4 +1,5 @@
 import '../../models/category.dart';
+import '../category_spending.dart';
 import '../database_helper.dart';
 
 class CategorySpending {
@@ -165,12 +166,11 @@ class AnalyticsService {
         c.*,
         COALESCE(SUM(t.amount), 0) as total
       FROM categories c
-      LEFT JOIN transactions t ON c.category_id = t.category_id
+      INNER JOIN ($categorySpendingSql) t ON c.category_id = t.category_id
         AND t.user_id = ?
         AND date(t.transaction_date) >= ?
-        AND date(t.transaction_date) <= ?
-        AND t.parent_transaction_id IS NULL$profileClause
-      WHERE c.user_id = ? AND c.is_active = 1
+        AND date(t.transaction_date) <= ?$profileClause
+      WHERE c.user_id = ?
       GROUP BY c.category_id
       HAVING total > 0
       ORDER BY total DESC
@@ -207,11 +207,10 @@ class AnalyticsService {
         c.*,
         SUM(t.amount) as total
       FROM categories c
-      INNER JOIN transactions t ON c.category_id = t.category_id
+      INNER JOIN ($categorySpendingSql) t ON c.category_id = t.category_id
       WHERE t.user_id = ?
         AND date(t.transaction_date) >= ?
-        AND date(t.transaction_date) <= ?
-        AND t.parent_transaction_id IS NULL$profileClause
+        AND date(t.transaction_date) <= ?$profileClause
       GROUP BY c.category_id
       ORDER BY total DESC
       LIMIT ?

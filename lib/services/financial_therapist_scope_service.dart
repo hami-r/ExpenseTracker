@@ -394,8 +394,14 @@ class FinancialTherapistScopeService {
     );
     final byCategory = <String, double>{};
     for (final item in transactions) {
-      final name = item.categoryName ?? 'Uncategorized';
-      byCategory[name] = (byCategory[name] ?? 0) + item.amount;
+      if (item.splitItems.isEmpty) {
+        final name = item.categoryName ?? 'Uncategorized';
+        byCategory[name] = (byCategory[name] ?? 0) + item.amount;
+      }
+      for (final split in item.splitItems) {
+        final name = split.categoryName ?? 'Uncategorized';
+        byCategory[name] = (byCategory[name] ?? 0) + split.amount;
+      }
     }
 
     final topCategoryLines = byCategory.entries.toList()
@@ -1204,10 +1210,21 @@ class FinancialTherapistScopeService {
       start.toIso8601String().split('T')[0],
       end.toIso8601String().split('T')[0],
       profileId,
-      if (categoryId != null) categoryId,
+      if (categoryId != null) ...[categoryId, categoryId],
     ];
 
-    final categoryClause = categoryId != null ? ' AND t.category_id = ?' : '';
+    // A split expense matches on its items, not on its own category.
+    final categoryClause = categoryId != null
+        ? '''
+        AND CASE WHEN t.is_split = 1 AND EXISTS (
+            SELECT 1 FROM split_items s WHERE s.transaction_id = t.transaction_id
+          )
+          THEN EXISTS (
+            SELECT 1 FROM split_items s
+            WHERE s.transaction_id = t.transaction_id AND s.category_id = ?
+          )
+          ELSE t.category_id = ? END'''
+        : '';
     final transactionRows = await db.rawQuery('''
       SELECT
         t.transaction_id,
@@ -1240,7 +1257,10 @@ class FinancialTherapistScopeService {
           c.name as category_name
         FROM split_items si
         LEFT JOIN categories c ON si.category_id = c.category_id
+        INNER JOIN transactions t
+          ON t.transaction_id = si.transaction_id AND t.is_split = 1
         WHERE si.transaction_id IN (${transactionIds.join(',')})
+          ${categoryId != null ? 'AND si.category_id = $categoryId' : ''}
         ORDER BY si.transaction_id, si.created_at ASC
         ''');
 
@@ -1259,13 +1279,17 @@ class FinancialTherapistScopeService {
 
     return transactionRows.map((row) {
       final id = row['transaction_id'] as int;
+      final splitItems = splitByTransaction[id] ?? const <_SplitExpenseRow>[];
       return _ExpenseRow(
         transactionId: id,
-        amount: (row['amount'] as num).toDouble(),
+        // With a category filter, only the matching items count.
+        amount: categoryId != null && splitItems.isNotEmpty
+            ? splitItems.fold(0.0, (sum, item) => sum + item.amount)
+            : (row['amount'] as num).toDouble(),
         date: DateTime.parse(row['transaction_date'] as String),
         note: row['note'] as String?,
         categoryName: row['category_name'] as String?,
-        splitItems: splitByTransaction[id] ?? const [],
+        splitItems: splitItems,
       );
     }).toList();
   }

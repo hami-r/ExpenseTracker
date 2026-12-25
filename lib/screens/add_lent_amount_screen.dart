@@ -519,7 +519,7 @@ class _AddLentAmountScreenState extends State<AddLentAmountScreen> {
       child: Text(
         label.toUpperCase(),
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.bold,
           letterSpacing: 0.5,
           color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF64748b),

@@ -9,16 +9,21 @@ import '../database/services/payment_method_service.dart';
 import '../database/services/transaction_service.dart';
 import '../database/services/user_service.dart';
 import '../models/category.dart';
+import '../models/repeat_expense.dart';
 import '../models/payment_method.dart';
 import '../models/transaction.dart' as model;
 import '../models/split_item.dart';
 import '../database/services/split_transaction_service.dart';
+import '../services/expense_guesser.dart';
+import '../utils/amount_format.dart';
 import '../utils/icon_helper.dart';
 import '../utils/color_helper.dart';
+import '../providers/app_lock_controller.dart';
 import '../providers/profile_provider.dart';
 import 'package:provider/provider.dart';
 import 'manage_categories_screen.dart';
 import 'manage_payment_methods_screen.dart';
+import 'edit_payment_method_screen.dart';
 
 class AddExpenseScreen extends StatefulWidget {
   final double? initialAmount;
@@ -29,6 +34,13 @@ class AddExpenseScreen extends StatefulWidget {
   final bool initialIsSplit;
   final List<Map<String, dynamic>>? initialSplitItems;
 
+  /// Opens the keyboard at once and saves as soon as a category is tapped.
+  /// Off when the details were filled in by AI, so they can be checked first.
+  final bool quickEntry;
+
+  /// Called after the person undoes the save, once this screen has closed.
+  final VoidCallback? onUndone;
+
   const AddExpenseScreen({
     super.key,
     this.initialAmount,
@@ -38,6 +50,8 @@ class AddExpenseScreen extends StatefulWidget {
     this.initialDate,
     this.initialIsSplit = false,
     this.initialSplitItems,
+    this.quickEntry = false,
+    this.onUndone,
   });
 
   @override
@@ -62,10 +76,27 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   List<Category> _categories = [];
   List<Category> _suggestedCategories = [];
   List<PaymentMethod> _paymentMethods = [];
+  List<RepeatExpense> _repeats = [];
 
-  int _selectedCategoryIndex = 0;
+  /// True in quick entry, and when the entry was read without a category.
+  bool get _mustChooseCategory =>
+      widget.quickEntry ||
+      (widget.initialCategoryId == null && !widget.initialIsSplit);
+
+  /// -1 until one is chosen.
+  late int _selectedCategoryIndex = _mustChooseCategory ? -1 : 0;
   int _selectedPaymentIndex = 0;
   DateTime _selectedDate = DateTime.now();
+
+  final FocusNode _amountFocus = FocusNode();
+  final FocusNode _noteFocus = FocusNode();
+  ExpenseGuesser _guesser = const ExpenseGuesser();
+
+  /// False while the category is only a guess, so typing can still change it.
+  bool _categoryChosen = false;
+  bool _wasLocked = false;
+  bool _isSaving = false;
+  bool _isClosing = false;
 
   bool _isSplitBill = false;
   bool _hasAppliedInitialSplitItems = false;
@@ -76,16 +107,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   void initState() {
     super.initState();
     if (widget.initialAmount != null) {
-      _amountController.text = widget.initialAmount.toString();
+      _amountController.text = amountToInput(widget.initialAmount!);
     }
     if (widget.initialNote != null) {
       _noteController.text = widget.initialNote!;
+    }
+    if (widget.quickEntry) {
+      _amountController.addListener(_onQuickEntryChanged);
+      _noteController.addListener(_onQuickEntryChanged);
     }
     if (widget.initialDate != null) {
       _selectedDate = widget.initialDate!;
     }
     _isSplitBill = widget.initialIsSplit;
     _loadData();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The app lock takes the focus, so give it back once unlocked.
+    final locked = context.watch<AppLockController?>()?.isLocked ?? false;
+    if (_wasLocked && !locked && widget.quickEntry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _amountController.text.isEmpty) {
+          _amountFocus.requestFocus();
+        }
+      });
+    }
+    _wasLocked = locked;
   }
 
   int? _toInt(dynamic value) {
@@ -271,6 +321,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             user.userId!,
             profileId: profileId,
           ),
+          if (widget.quickEntry) ...[
+            _transactionService.getRepeatExpenses(
+              user.userId!,
+              profileId: profileId,
+            ),
+            _transactionService.getPastNotes(
+              user.userId!,
+              profileId: profileId,
+            ),
+          ],
         ]);
 
         if (mounted) {
@@ -284,6 +344,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               user.categorySortMode,
             );
             _paymentMethods = results[2] as List<PaymentMethod>;
+            if (widget.quickEntry) {
+              _repeats = results[3] as List<RepeatExpense>;
+              _guesser = ExpenseGuesser(
+                past: results[4] as List<PastNote>,
+                categories: allCategories,
+              );
+            }
 
             if (widget.initialCategoryId != null && _categories.isNotEmpty) {
               final index = _categories.indexWhere(
@@ -316,8 +383,174 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     }
   }
 
+  // Reloads only the payment methods, so anything already entered is kept.
+  Future<void> _addPaymentMethod() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const EditPaymentMethodScreen()),
+    );
+    final userId = _userId;
+    if (userId == null || !mounted) return;
+    final methods = await _paymentMethodService.getAllPaymentMethods(
+      userId,
+      profileId: context.read<ProfileProvider>().activeProfileId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _paymentMethods = methods;
+      _selectedPaymentIndex = 0; // The primary method is sorted first.
+    });
+  }
+
+  double get _enteredAmount => _toDouble(_amountController.text) ?? 0;
+
+  bool get _canSaveQuickly => _enteredAmount > 0 && _selectedCategoryIndex >= 0;
+
+  void _onQuickEntryChanged() {
+    if (!mounted || _isClosing) return;
+    setState(() {
+      if (_categoryChosen) return;
+      final id = _guesser.categoryFor(_noteController.text);
+      _selectedCategoryIndex = id == null
+          ? -1
+          : _categories.indexWhere((c) => c.categoryId == id);
+    });
+  }
+
+  /// Fills in an earlier note. With an amount that is everything, so save.
+  void _useNote(PastNote past) {
+    final index = _categories.indexWhere(
+      (c) => c.categoryId == past.categoryId,
+    );
+    if (index != -1) {
+      _selectedCategoryIndex = index;
+      _categoryChosen = true;
+    }
+    _noteController.text = past.note;
+    if (_canSaveQuickly) {
+      _saveExpense();
+    } else if (_enteredAmount <= 0) {
+      _amountFocus.requestFocus();
+    }
+  }
+
+  /// In quick entry the category is the last step, so save too. If the note is
+  /// still empty, ask for it first; Save works without one.
+  void _chooseCategory(Category category) {
+    final index = _categories.indexWhere(
+      (c) => c.categoryId == category.categoryId,
+    );
+    if (index == -1) return;
+    setState(() {
+      _selectedCategoryIndex = index;
+      _categoryChosen = true;
+    });
+    if (!widget.quickEntry || _enteredAmount <= 0) return;
+    if (_noteController.text.trim().isEmpty) {
+      _noteFocus.requestFocus();
+    } else {
+      _saveExpense();
+    }
+  }
+
+  Future<void> _chooseFromAllCategories() async {
+    final category = await Navigator.push<Category>(
+      context,
+      MaterialPageRoute(
+        builder: (context) =>
+            const ManageCategoriesScreen(isSelectionMode: true),
+      ),
+    );
+    if (category == null || !mounted) return;
+    // It may have just been created there.
+    if (!_categories.any((c) => c.categoryId == category.categoryId)) {
+      _categories = [..._categories, category];
+    }
+    _chooseCategory(category);
+  }
+
+  Future<void> _saveRepeat(RepeatExpense repeat) async {
+    final userId = _userId;
+    if (userId == null || _isSaving) return;
+    _isSaving = true;
+    try {
+      // Its payment method may have been removed since.
+      final paymentMethodId =
+          _paymentMethods.any(
+            (m) => m.paymentMethodId == repeat.paymentMethodId,
+          )
+          ? repeat.paymentMethodId
+          : _paymentMethods
+                .elementAtOrNull(_selectedPaymentIndex)
+                ?.paymentMethodId;
+      final id = await _transactionService.createTransaction(
+        model.Transaction(
+          userId: userId,
+          categoryId: repeat.categoryId,
+          paymentMethodId: paymentMethodId,
+          amount: repeat.amount,
+          transactionDate: _selectedDate,
+          note: repeat.note,
+          createdAt: DateTime.now(),
+        ),
+        profileId: context.read<ProfileProvider>().activeProfileId,
+      );
+      _finish(id, repeat.amount, _repeatName(repeat));
+    } catch (e) {
+      debugPrint('Error saving expense: $e');
+      _showError('Failed to save expense');
+    } finally {
+      _isSaving = _isClosing; // Never save twice while closing.
+    }
+  }
+
+  String _repeatName(RepeatExpense repeat) {
+    final note = repeat.note?.trim() ?? '';
+    return note.isNotEmpty
+        ? note
+        : _findCategoryById(repeat.categoryId)?.name ?? 'Expense';
+  }
+
+  /// Closes the screen and offers to undo what was just saved.
+  void _finish(int transactionId, double amount, String name) {
+    if (!mounted) return;
+    _isClosing = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final service = _transactionService;
+    final onUndone = widget.onUndone;
+    final symbol = context.read<ProfileProvider>().currencySymbol;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Saved $symbol${amountToInput(amount)} · $name'),
+        duration: const Duration(seconds: 5),
+        // Above the bottom menu, so + can be tapped again straight away.
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 112),
+        action: onUndone == null
+            ? null
+            : SnackBarAction(
+                label: 'Undo',
+                onPressed: () async {
+                  try {
+                    await service.deleteTransaction(transactionId);
+                    onUndone();
+                  } catch (e) {
+                    debugPrint('Error undoing expense: $e');
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Could not undo')),
+                    );
+                  }
+                },
+              ),
+      ),
+    );
+    Navigator.pop(context, true); // Return true to trigger refresh
+  }
+
   Future<void> _saveExpense() async {
-    if (_userId == null) return;
+    if (_userId == null || _isSaving) return;
+    _isSaving = true;
 
     try {
       final amount =
@@ -327,8 +560,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         return;
       }
 
-      if (_categories.isEmpty || _paymentMethods.isEmpty) {
-        _showError('Categories or payment methods not loaded');
+      if (_categories.isEmpty) {
+        _showError('Please add a category first');
+        return;
+      }
+      if (_paymentMethods.isEmpty) {
+        _showError('Please add a payment method first');
+        return;
+      }
+
+      if (!_isSplitBill && _selectedCategoryIndex < 0) {
+        _showError('Please choose a category');
         return;
       }
 
@@ -355,13 +597,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             1;
       }
 
+      final note = _noteController.text.trim();
       final transaction = model.Transaction(
         userId: _userId!,
         categoryId: categoryId,
         paymentMethodId: _paymentMethods[safePaymentIndex].paymentMethodId!,
         amount: amount,
         transactionDate: _selectedDate,
-        note: _noteController.text.isEmpty ? null : _noteController.text,
+        note: note.isEmpty ? null : note,
         isSplit: _isSplitBill,
         createdAt: DateTime.now(),
       );
@@ -370,6 +613,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           ? context.read<ProfileProvider>().activeProfileId
           : null;
 
+      final int transactionId;
       if (_isSplitBill) {
         final splitTotal = _getSplitTotal();
         if ((splitTotal - amount).abs() > 0.01) {
@@ -390,27 +634,32 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           );
         }).toList();
 
-        await _splitTransactionService.createSplitTransaction(
+        transactionId = await _splitTransactionService.createSplitTransaction(
           transaction,
           splitItems,
           profileId: profileId,
         );
       } else {
-        await _transactionService.createTransaction(
+        transactionId = await _transactionService.createTransaction(
           transaction,
           profileId: profileId,
         );
       }
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Expense saved successfully')),
-        );
-        Navigator.pop(context, true); // Return true to trigger refresh
-      }
+      _finish(
+        transactionId,
+        amount,
+        note.isNotEmpty
+            ? note
+            : _isSplitBill
+            ? 'Split bill'
+            : _categories[safeCategoryIndex].name,
+      );
     } catch (e) {
       debugPrint('Error saving expense: $e');
       _showError('Failed to save expense');
+    } finally {
+      _isSaving = _isClosing; // Never save twice while closing.
     }
   }
 
@@ -491,12 +740,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SizedBox(height: 24),
+                        SizedBox(height: widget.quickEntry ? 4 : 24),
 
                         // Toggle
                         _buildToggle(isDark),
 
-                        const SizedBox(height: 24),
+                        SizedBox(height: widget.quickEntry ? 0 : 24),
 
                         if (_isSplitBill)
                           _buildSplitView(isDark)
@@ -506,12 +755,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                               // Amount Input
                               _buildAmountSection(isDark),
 
-                              const SizedBox(height: 32),
-
-                              // Categories
-                              _buildCategorySection(isDark),
-
-                              const SizedBox(height: 32),
+                              if (widget.quickEntry) ...[
+                                _buildQuickNote(),
+                                _buildSuggestions(),
+                                _buildQuickCategories(isDark),
+                                const SizedBox(height: 24),
+                              ] else ...[
+                                const SizedBox(height: 32),
+                                _buildCategorySection(isDark),
+                                const SizedBox(height: 32),
+                              ],
 
                               // Payment Methods
                               _buildPaymentMethodSection(isDark),
@@ -532,61 +785,62 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             ),
           ),
 
-          // Save Button
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Theme.of(
-                      context,
-                    ).scaffoldBackgroundColor.withValues(alpha: 0),
-                    Theme.of(context).scaffoldBackgroundColor,
-                    Theme.of(context).scaffoldBackgroundColor,
-                  ],
-                  stops: const [0.0, 0.3, 1.0],
-                ),
-              ),
-              padding: EdgeInsets.only(
-                left: 24,
-                right: 24,
-                top: 48,
-                bottom: MediaQuery.of(context).padding.bottom + 24,
-              ),
-              child: ElevatedButton(
-                onPressed: _saveExpense,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+          // Save Button. Quick entry has one at the top, clear of the keyboard.
+          if (!widget.quickEntry || _isSplitBill)
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Theme.of(
+                        context,
+                      ).scaffoldBackgroundColor.withValues(alpha: 0),
+                      Theme.of(context).scaffoldBackgroundColor,
+                      Theme.of(context).scaffoldBackgroundColor,
+                    ],
+                    stops: const [0.0, 0.3, 1.0],
                   ),
-                  elevation: 8,
-                  shadowColor: primaryColor.withValues(alpha: 0.3),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: const [
-                    Text(
-                      'Save Expense',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
+                padding: EdgeInsets.only(
+                  left: 24,
+                  right: 24,
+                  top: 48,
+                  bottom: MediaQuery.of(context).padding.bottom + 24,
+                ),
+                child: ElevatedButton(
+                  onPressed: _saveExpense,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    SizedBox(width: 8),
-                    Icon(Icons.check_circle_rounded, size: 20),
-                  ],
+                    elevation: 8,
+                    shadowColor: primaryColor.withValues(alpha: 0.3),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: const [
+                      Text(
+                        'Save Expense',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Icon(Icons.check_circle_rounded, size: 20),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );
@@ -594,11 +848,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   Widget _buildHeader(bool isDark) {
     return Padding(
-      padding: const EdgeInsets.all(24).copyWith(bottom: 8),
+      padding: widget.quickEntry
+          ? const EdgeInsets.fromLTRB(24, 4, 24, 0)
+          : const EdgeInsets.all(24).copyWith(bottom: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           IconButton(
+            tooltip: 'Back',
             onPressed: () => Navigator.pop(context),
             icon: Icon(
               Icons.arrow_back_rounded,
@@ -609,7 +866,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             'New Expense',
             style: Theme.of(context).appBarTheme.titleTextStyle,
           ),
-          const SizedBox(width: 40),
+          if (widget.quickEntry && !_isSplitBill)
+            FilledButton(
+              onPressed: _canSaveQuickly ? _saveExpense : null,
+              child: const Text('Save'),
+            )
+          else
+            const SizedBox(width: 40),
         ],
       ),
     );
@@ -618,7 +881,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   Widget _buildAmountSection(bool isDark) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 32),
+        padding: EdgeInsets.symmetric(vertical: widget.quickEntry ? 12 : 32),
         child: Column(
           children: [
             Text('AMOUNT', style: Theme.of(context).textTheme.labelSmall),
@@ -643,6 +906,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 IntrinsicWidth(
                   child: TextField(
                     controller: _amountController,
+                    focusNode: _amountFocus,
+                    autofocus: widget.quickEntry,
+                    textInputAction: widget.quickEntry
+                        ? TextInputAction.next
+                        : null,
+                    onSubmitted: widget.quickEntry
+                        ? (_) => _noteFocus.requestFocus()
+                        : null,
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
@@ -679,15 +950,215 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     );
   }
 
+  Widget _buildQuickNote() {
+    final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
+    OutlineInputBorder border([BorderSide side = BorderSide.none]) =>
+        OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: side,
+        );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: TextField(
+        controller: _noteController,
+        focusNode: _noteFocus,
+        textInputAction: TextInputAction.done,
+        textCapitalization: TextCapitalization.sentences,
+        onSubmitted: (_) {
+          if (_canSaveQuickly) _saveExpense();
+        },
+        style: theme.textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: onSurface,
+        ),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: theme.cardTheme.color,
+          hintText: 'What and where? e.g. Milk at DMart',
+          hintStyle: TextStyle(color: onSurface.withValues(alpha: 0.45)),
+          prefixIcon: const Icon(Icons.edit_note_rounded, size: 20),
+          prefixIconConstraints: const BoxConstraints(minWidth: 44),
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+          border: border(),
+          enabledBorder: border(),
+          focusedBorder: border(
+            BorderSide(color: theme.colorScheme.primary, width: 2),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Whole repeats before anything is entered, then earlier notes that fit.
+  Widget _buildSuggestions() {
+    if (_repeats.isEmpty && _guesser.past.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final symbol = context.read<ProfileProvider>().currencySymbol;
+    final showRepeats =
+        _repeats.isNotEmpty &&
+        _amountController.text.isEmpty &&
+        _noteController.text.isEmpty &&
+        !_categoryChosen;
+    final chips = [
+      if (showRepeats)
+        for (final repeat in _repeats)
+          ActionChip(
+            avatar: const Icon(Icons.replay_rounded, size: 16),
+            label: Text(
+              '${_repeatName(repeat)} $symbol${amountToInput(repeat.amount)}',
+            ),
+            onPressed: () => _saveRepeat(repeat),
+          )
+      else
+        for (final past in _guesser.suggest(
+          _noteController.text,
+          categoryId: _categoryChosen
+              ? _categories[_selectedCategoryIndex].categoryId
+              : null,
+        ))
+          ActionChip(label: Text(past.note), onPressed: () => _useNote(past)),
+    ];
+    // Always the same height, so the categories never move while typing.
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        itemCount: chips.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, index) => chips[index],
+      ),
+    );
+  }
+
+  /// Shows every quick pick at once, so none needs scrolling to reach.
+  Widget _buildQuickCategories(bool isDark) {
+    final selected = _categories.elementAtOrNull(
+      _selectedCategoryIndex < 0 ? _categories.length : _selectedCategoryIndex,
+    );
+    final visible = _suggestedCategories.take(10).toList();
+    if (selected != null &&
+        !visible.any((c) => c.categoryId == selected.categoryId)) {
+      if (visible.length == 10) visible.removeLast();
+      visible.add(selected);
+    }
+    final theme = Theme.of(context);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  _enteredAmount > 0 && _noteController.text.trim().isNotEmpty
+                      ? 'Tap a category to save'
+                      : 'Category',
+                  style: theme.textTheme.titleLarge?.copyWith(fontSize: 14),
+                ),
+              ),
+              TextButton(
+                onPressed: _chooseFromAllCategories,
+                child: Text(
+                  'See all',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          GridView.count(
+            crossAxisCount: 5,
+            childAspectRatio: 0.9,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
+            physics: const NeverScrollableScrollPhysics(),
+            children: [
+              for (final category in visible)
+                _buildQuickCategory(
+                  category,
+                  category.categoryId == selected?.categoryId,
+                  isDark,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickCategory(Category category, bool isSelected, bool isDark) {
+    final theme = Theme.of(context);
+    final color = ColorHelper.fromHex(category.colorHex);
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      child: Material(
+        color: theme.cardTheme.color,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: isSelected
+              ? BorderSide(color: theme.colorScheme.primary, width: 2)
+              : BorderSide.none,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _chooseCategory(category),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircleAvatar(
+                radius: 17,
+                backgroundColor: color.withValues(alpha: isDark ? 0.2 : 0.1),
+                child: Icon(
+                  IconHelper.getIcon(category.iconName),
+                  size: 18,
+                  color: color,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Text(
+                  category.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontSize: 11,
+                    letterSpacing: 0,
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCategorySection(bool isDark) {
     final hasCategories = _categories.isNotEmpty;
     final selectedIndex = hasCategories
         ? (_selectedCategoryIndex >= 0 &&
                   _selectedCategoryIndex < _categories.length
               ? _selectedCategoryIndex
-              : 0)
+              : -1)
         : -1;
-    final selectedCategory = hasCategories ? _categories[selectedIndex] : null;
+    final selectedCategory = selectedIndex >= 0
+        ? _categories[selectedIndex]
+        : null;
     const maxVisibleCategories = 10;
     final quickPickCategories = _suggestedCategories.isNotEmpty
         ? _suggestedCategories
@@ -720,26 +1191,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 ).textTheme.titleLarge?.copyWith(fontSize: 14),
               ),
               TextButton(
-                onPressed: () async {
-                  final selectedCategory = await Navigator.push<Category>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) =>
-                          const ManageCategoriesScreen(isSelectionMode: true),
-                    ),
-                  );
-
-                  if (selectedCategory != null && mounted) {
-                    setState(() {
-                      final index = _categories.indexWhere(
-                        (c) => c.categoryId == selectedCategory.categoryId,
-                      );
-                      if (index != -1) {
-                        _selectedCategoryIndex = index;
-                      }
-                    });
-                  }
-                },
+                onPressed: _chooseFromAllCategories,
                 child: Text(
                   'See all',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -826,14 +1278,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                     width: 84,
                     child: GestureDetector(
                       onTap: () {
-                        setState(() {
-                          final selectedOriginalIndex = _categories.indexWhere(
-                            (c) => c.categoryId == category.categoryId,
-                          );
-                          if (selectedOriginalIndex != -1) {
-                            _selectedCategoryIndex = selectedOriginalIndex;
-                          }
-                        });
+                        _chooseCategory(category);
                       },
                       child: Container(
                         decoration: BoxDecoration(
@@ -895,7 +1340,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                                         .textTheme
                                         .labelSmall
                                         ?.copyWith(
-                                          fontSize: 10,
+                                          fontSize: 11,
                                           fontWeight: isSelected
                                               ? FontWeight.bold
                                               : FontWeight.w600,
@@ -968,169 +1413,183 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        SizedBox(
-          height: 50,
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
+        if (_paymentMethods.isEmpty)
+          Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
-            itemCount: _paymentMethods.length,
-            itemBuilder: (context, index) {
-              final method = _paymentMethods[index];
-              final isSelected = _selectedPaymentIndex == index;
+            child: OutlinedButton.icon(
+              onPressed: _addPaymentMethod,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add payment method'),
+            ),
+          )
+        else
+          SizedBox(
+            height: 50,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              itemCount: _paymentMethods.length,
+              itemBuilder: (context, index) {
+                final method = _paymentMethods[index];
+                final isSelected = _selectedPaymentIndex == index;
 
-              return Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: Material(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).cardTheme.color,
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: isSelected
-                          ? [
-                              BoxShadow(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.25),
-                                blurRadius: 8,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : !isDark
-                          ? [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.05),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : [],
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Main selection area (Icon + Name)
-                          InkWell(
-                            onTap: () {
-                              setState(() {
-                                _selectedPaymentIndex = index;
-                              });
-                            },
-                            borderRadius: const BorderRadius.horizontal(
-                              left: Radius.circular(16),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                left: 16,
-                                top: 12,
-                                bottom: 12,
-                                right: 8,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    IconHelper.getIcon(method.iconName),
-                                    size: 22,
-                                    color: isSelected
-                                        ? Colors.white
-                                        : ColorHelper.fromHex(method.colorHex),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    method.name,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
-                                          color: isSelected
-                                              ? Colors.white
-                                              : Theme.of(context)
-                                                    .colorScheme
-                                                    .onSurface
-                                                    .withValues(alpha: 0.7),
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          // Divider (optional, visually separating if needed, but spacing is enough)
-
-                          // Modal trigger area (Arrow)
-                          InkWell(
-                            onTap: () {
-                              setState(() {
-                                _selectedPaymentIndex = index;
-                              });
-                              showModalBottomSheet(
-                                context: context,
-                                backgroundColor: Colors.transparent,
-                                isScrollControlled: true,
-                                builder: (context) => PaymentSelectionBottomSheet(
-                                  paymentMethods: _paymentMethods,
-                                  selectedPaymentMethodId:
-                                      method.paymentMethodId,
-                                  onPaymentSelected: (selectedMethod) {
-                                    setState(() {
-                                      final index = _paymentMethods.indexWhere(
-                                        (m) =>
-                                            m.paymentMethodId ==
-                                            selectedMethod.paymentMethodId,
-                                      );
-                                      if (index != -1) {
-                                        _selectedPaymentIndex = index;
-                                      }
-                                    });
-                                  },
-                                  onManageAccounts: () async {
-                                    Navigator.pop(context); // Close sheet
-                                    await Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (context) =>
-                                            const ManagePaymentMethodsScreen(),
-                                      ),
-                                    );
-                                    // Refresh list after returning
-                                    _loadData();
-                                  },
+                return Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Material(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).cardTheme.color,
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: isSelected
+                            ? [
+                                BoxShadow(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.25),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 4),
                                 ),
-                              );
-                            },
-                            borderRadius: const BorderRadius.horizontal(
-                              right: Radius.circular(16),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                left: 4,
-                                right: 12,
-                                top: 12,
-                                bottom: 12,
+                              ]
+                            : !isDark
+                            ? [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.05),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ]
+                            : [],
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // Main selection area (Icon + Name)
+                            InkWell(
+                              onTap: () {
+                                setState(() {
+                                  _selectedPaymentIndex = index;
+                                });
+                              },
+                              borderRadius: const BorderRadius.horizontal(
+                                left: Radius.circular(16),
                               ),
-                              child: Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 20,
-                                color: isSelected
-                                    ? Colors.white.withValues(alpha: 0.9)
-                                    : Theme.of(context).colorScheme.onSurface
-                                          .withValues(alpha: 0.4),
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 16,
+                                  top: 12,
+                                  bottom: 12,
+                                  right: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      IconHelper.getIcon(method.iconName),
+                                      size: 22,
+                                      color: isSelected
+                                          ? Colors.white
+                                          : ColorHelper.fromHex(
+                                              method.colorHex,
+                                            ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      method.name,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                            color: isSelected
+                                                ? Colors.white
+                                                : Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurface
+                                                      .withValues(alpha: 0.7),
+                                          ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                            // Divider (optional, visually separating if needed, but spacing is enough)
+
+                            // Modal trigger area (Arrow)
+                            InkWell(
+                              onTap: () {
+                                setState(() {
+                                  _selectedPaymentIndex = index;
+                                });
+                                showModalBottomSheet(
+                                  context: context,
+                                  backgroundColor: Colors.transparent,
+                                  isScrollControlled: true,
+                                  builder: (context) => PaymentSelectionBottomSheet(
+                                    paymentMethods: _paymentMethods,
+                                    selectedPaymentMethodId:
+                                        method.paymentMethodId,
+                                    onPaymentSelected: (selectedMethod) {
+                                      setState(() {
+                                        final index = _paymentMethods
+                                            .indexWhere(
+                                              (m) =>
+                                                  m.paymentMethodId ==
+                                                  selectedMethod
+                                                      .paymentMethodId,
+                                            );
+                                        if (index != -1) {
+                                          _selectedPaymentIndex = index;
+                                        }
+                                      });
+                                    },
+                                    onManageAccounts: () async {
+                                      Navigator.pop(context); // Close sheet
+                                      await Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (context) =>
+                                              const ManagePaymentMethodsScreen(),
+                                        ),
+                                      );
+                                      // Refresh list after returning
+                                      _loadData();
+                                    },
+                                  ),
+                                );
+                              },
+                              borderRadius: const BorderRadius.horizontal(
+                                right: Radius.circular(16),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 4,
+                                  right: 12,
+                                  top: 12,
+                                  bottom: 12,
+                                ),
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 20,
+                                  color: isSelected
+                                      ? Colors.white.withValues(alpha: 0.9)
+                                      : Theme.of(context).colorScheme.onSurface
+                                            .withValues(alpha: 0.4),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1233,66 +1692,68 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          // Note input
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color,
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: isDark
-                  ? []
-                  : [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.edit_note_rounded,
-                    size: 20,
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.onSurface.withValues(alpha: 0.6),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: TextField(
-                    controller: _noteController,
-                    maxLines: 1,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: Theme.of(context).colorScheme.onSurface,
+          if (!widget.quickEntry) ...[
+            const SizedBox(height: 12),
+            // Note input
+            Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: isDark
+                    ? []
+                    : [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.05),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surface,
+                      shape: BoxShape.circle,
                     ),
-                    decoration: InputDecoration(
-                      border: InputBorder.none,
-                      hintText: 'Add a note...',
-                      hintStyle: TextStyle(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.onSurface.withValues(alpha: 0.4),
-                      ),
-                      isDense: true,
-                      contentPadding: EdgeInsets.zero,
+                    child: Icon(
+                      Icons.edit_note_rounded,
+                      size: 20,
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: 0.6),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: TextField(
+                      controller: _noteController,
+                      maxLines: 1,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                      decoration: InputDecoration(
+                        border: InputBorder.none,
+                        hintText: 'Add a note...',
+                        hintStyle: TextStyle(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onSurface.withValues(alpha: 0.4),
+                        ),
+                        isDense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1630,7 +2091,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                           (item['category'] as String).toUpperCase(),
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: FontWeight.bold,
                                 color: Theme.of(
                                   context,
@@ -1877,6 +2338,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   @override
   void dispose() {
     _amountController.dispose();
+    _amountFocus.dispose();
+    _noteFocus.dispose();
     _noteController.dispose();
     super.dispose();
   }

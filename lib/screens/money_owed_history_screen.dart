@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../database/services/receivable_service.dart';
@@ -7,6 +6,7 @@ import '../database/services/reimbursement_service.dart';
 import '../database/services/user_service.dart';
 import '../models/receivable.dart';
 import '../models/reimbursement.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 import 'receivable_detail_screen.dart';
 import 'reimbursement_detail_screen.dart';
@@ -70,9 +70,8 @@ class _MoneyOwedHistoryScreenState extends State<MoneyOwedHistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Scaffold(

@@ -4,7 +4,12 @@ import '../widgets/custom_date_picker.dart';
 
 import '../models/reimbursement.dart';
 import '../models/reimbursement_payment.dart';
+import '../models/payment_method.dart';
+import '../database/services/payment_method_service.dart';
 import '../database/services/reimbursement_service.dart';
+import '../utils/amount_format.dart';
+import '../widgets/payment_selection_bottom_sheet.dart';
+import 'manage_payment_methods_screen.dart';
 import 'package:provider/provider.dart';
 import '../providers/profile_provider.dart';
 
@@ -27,7 +32,10 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
 
   DateTime _selectedDate = DateTime.now();
   bool _isFullyReimbursed = false;
-  final String _paymentMethod = 'Bank Transfer - HDFC';
+
+  final PaymentMethodService _paymentMethodService = PaymentMethodService();
+  List<PaymentMethod> _paymentMethods = [];
+  PaymentMethod? _paymentMethod;
 
   @override
   void initState() {
@@ -47,12 +55,14 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
         widget.reimbursementId,
       );
       if (reimbursement != null && mounted) {
+        await _loadPaymentMethods(reimbursement.userId);
+        if (!mounted) return;
         setState(() {
           _reimbursement = reimbursement;
           final remaining =
               reimbursement.amount - reimbursement.totalReimbursed;
           _amountController.text = remaining > 0
-              ? remaining.toStringAsFixed(0)
+              ? amountToInput(remaining)
               : '';
         });
       }
@@ -61,6 +71,45 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _loadPaymentMethods(int userId) async {
+    final methods = await _paymentMethodService.getAllPaymentMethods(
+      userId,
+      profileId: context.read<ProfileProvider>().activeProfileId,
+    );
+    if (!mounted) return;
+    setState(() {
+      final selectedId = _paymentMethod?.paymentMethodId;
+      _paymentMethods = methods;
+      // The primary method is sorted first.
+      _paymentMethod =
+          methods.where((m) => m.paymentMethodId == selectedId).firstOrNull ??
+          methods.firstOrNull;
+    });
+  }
+
+  void _choosePaymentMethod() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetContext) => PaymentSelectionBottomSheet(
+        paymentMethods: _paymentMethods,
+        selectedPaymentMethodId: _paymentMethod?.paymentMethodId,
+        onPaymentSelected: (method) => setState(() => _paymentMethod = method),
+        onManageAccounts: () async {
+          Navigator.pop(sheetContext);
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const ManagePaymentMethodsScreen(),
+            ),
+          );
+          if (mounted) await _loadPaymentMethods(_reimbursement!.userId);
+        },
+      ),
+    );
   }
 
   Future<void> _confirmUpdate() async {
@@ -82,6 +131,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
         reimbursementId: _reimbursement!.reimbursementId!,
         paymentAmount: finalAmount,
         paymentDate: _selectedDate,
+        paymentMethodId: _paymentMethod?.paymentMethodId,
         notes: _notesController.text.trim().isEmpty
             ? null
             : _notesController.text.trim(),
@@ -349,7 +399,9 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
                         : const Color(0xFFe2e8f0),
                   ),
                 ),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 textAlign: TextAlign.center,
               ),
             ),
@@ -369,9 +421,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
 
   Widget _buildPaymentMethod(bool isDark) {
     return InkWell(
-      onTap: () {
-        // TODO: Show payment method selector
-      },
+      onTap: _choosePaymentMethod,
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.all(16),
@@ -427,7 +477,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
                 children: [
                   Flexible(
                     child: Text(
-                      _paymentMethod,
+                      _paymentMethod?.name ?? 'Not set',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -586,10 +636,8 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
   Widget _buildSummaryCard(bool isDark) {
     if (_reimbursement == null) return const SizedBox.shrink();
 
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
-    );
+    final symbol = context.watch<ProfileProvider>().currencySymbol;
+    String format(double amount) => MoneyFormat(symbol).format(amount);
     final remainingBalance =
         _reimbursement!.amount - _reimbursement!.totalReimbursed;
 
@@ -645,9 +693,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
                 ),
               ),
               Text(
-                currencyFormat.format(
-                  remainingBalance > 0 ? remainingBalance : 0,
-                ),
+                format(remainingBalance > 0 ? remainingBalance : 0),
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
@@ -681,7 +727,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
                 ],
               ),
               Text(
-                '- ${currencyFormat.format(inputAmount)}',
+                '- ${format(inputAmount)}',
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
@@ -712,7 +758,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
                 ),
               ),
               Text(
-                currencyFormat.format(newBalance > 0 ? newBalance : 0),
+                format(newBalance > 0 ? newBalance : 0),
                 style: TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w900,

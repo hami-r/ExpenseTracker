@@ -6,6 +6,7 @@ import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
+import '../category_spending.dart';
 import '../database_helper.dart';
 
 enum ExportFormat { csv, excel }
@@ -52,32 +53,15 @@ class DataManagementService {
     }
   }
 
-  // Restore database from a file
-  Future<void> restoreBackup() async {
+  // Restore database from a file. Returns false if the user cancels.
+  Future<bool> restoreBackup() async {
     try {
-      // Pick a file
       final result = await FilePicker.platform.pickFiles(type: FileType.any);
+      final path = result?.files.single.path;
+      if (path == null) return false;
 
-      if (result == null || result.files.single.path == null) {
-        return; // User canceled
-      }
-
-      final importedFile = File(result.files.single.path!);
-
-      final dbPath = await getDatabasesPath();
-      final targetPath = join(dbPath, 'expense_tracker.db');
-
-      // Close existing DB connection
-      final db = await _dbHelper.database;
-      if (db.isOpen) {
-        await db.close();
-      }
-
-      // Replace file
-      await importedFile.copy(targetPath);
-
-      // Re-open DB to ensure it works
-      await _dbHelper.database;
+      await _dbHelper.replaceWith(path);
+      return true;
     } catch (e) {
       debugPrint('Error restoring backup: $e');
       rethrow;
@@ -118,10 +102,10 @@ class DataManagementService {
     }
   }
 
-  // Generate and export report
   // Generate and export report (returns file path)
   Future<String> exportReport({
     required ExportFormat format,
+    required int profileId,
     DateTime? startDate,
     DateTime? endDate,
     bool includeItemizedDetails = true,
@@ -132,227 +116,208 @@ class DataManagementService {
     bool includeSummary = false,
   }) async {
     try {
-      final db = await _dbHelper.database;
+      final itemRows = await _fetchReportRows(
+        profileId: profileId,
+        startDate: startDate,
+        endDate: endDate,
+        selectedCategoryIds: selectedCategoryIds,
+      );
+      final rows = includeItemizedDetails
+          ? [...itemRows]
+          : _mergeSplitItems(itemRows);
+      _sortReportRows(rows, sortOption);
 
-      // Build Query
-      String query =
-          '''
-        SELECT 
-          t.transaction_date,
-          c.name as category,
-          t.amount,
-          pm.name as payment_method,
-          t.note
-          ${includeItemizedDetails ? ', si.name as split_item_name, si.amount as split_amount' : ''}
-        FROM transactions t
-        LEFT JOIN categories c ON t.category_id = c.category_id
-        LEFT JOIN payment_methods pm ON t.payment_method_id = pm.payment_method_id
-        ${includeItemizedDetails ? 'LEFT JOIN split_items si ON t.transaction_id = si.transaction_id' : ''}
-        WHERE 1=1
-      ''';
+      final table = _buildReportTable(
+        rows,
+        includeItemizedDetails: includeItemizedDetails,
+        includePaymentMethod: includePaymentMethod,
+        includeNotes: includeNotes,
+      );
 
-      List<dynamic> args = [];
-      if (startDate != null && endDate != null) {
-        query += ' AND date(t.transaction_date) BETWEEN ? AND ?';
-        args.add(startDate.toIso8601String().split('T')[0]);
-        args.add(endDate.toIso8601String().split('T')[0]);
-      }
-
-      if (selectedCategoryIds != null && selectedCategoryIds.isNotEmpty) {
-        query += ' AND t.category_id IN (${selectedCategoryIds.join(',')})';
-      }
-
-      switch (sortOption) {
-        case SortOption.dateDesc:
-          query += ' ORDER BY t.transaction_date DESC';
-          break;
-        case SortOption.dateAsc:
-          query += ' ORDER BY t.transaction_date ASC';
-          break;
-        case SortOption.amountHighLow:
-          query += ' ORDER BY t.amount DESC';
-          break;
-        case SortOption.amountLowHigh:
-          query += ' ORDER BY t.amount ASC';
-          break;
-      }
-
-      final List<Map<String, dynamic>> results = await db.rawQuery(query, args);
-
-      if (format == ExportFormat.csv) {
-        return await _exportCsv(
-          results,
-          includePaymentMethod,
-          includeNotes,
-          includeItemizedDetails,
-        );
-      } else {
-        return await _exportExcel(
-          results,
-          includePaymentMethod,
-          includeNotes,
-          includeItemizedDetails,
-          includeSummary,
-        );
-      }
+      return format == ExportFormat.csv
+          ? await _writeCsv(table)
+          : await _writeExcel(
+              table,
+              includeSummary ? _categoryTotals(itemRows) : null,
+            );
     } catch (e) {
       debugPrint('Error exporting report: $e');
       rethrow;
     }
   }
 
-  Future<String> _exportCsv(
-    List<Map<String, dynamic>> results,
-    bool includePaymentMethod,
-    bool includeNotes,
-    bool includeItemizedDetails,
-  ) async {
-    final StringBuffer csvBuffer = StringBuffer();
-
-    // Header
-    List<String> headers = ['Date', 'Category', 'Amount'];
-    if (includeItemizedDetails) headers.addAll(['Item Name', 'Item Amount']);
-    if (includePaymentMethod) headers.add('Payment Method');
-    if (includeNotes) headers.add('Note');
-
-    csvBuffer.writeln(headers.join(','));
-
-    // Rows
-    for (var row in results) {
-      final date = row['transaction_date'] ?? '';
-      final category = row['category'] ?? 'Uncategorized';
-      final amount = row['amount'] ?? 0;
-
-      List<String> rowData = ['$date', '$category', '$amount'];
-
-      if (includeItemizedDetails) {
-        rowData.add(row['split_item_name'] ?? '');
-        rowData.add('${row['split_amount'] ?? ''}');
-      }
-
-      if (includePaymentMethod) {
-        rowData.add(row['payment_method'] ?? 'Unknown');
-      }
-
-      if (includeNotes) {
-        rowData.add(
-          (row['note'] as String? ?? '')
-              .replaceAll(',', ' ')
-              .replaceAll('\n', ' '),
-        );
-      }
-
-      csvBuffer.writeln(rowData.join(','));
+  // One row per expense, or per item for split expenses, so that adding up the
+  // Amount column always gives the real total.
+  Future<List<_ReportRow>> _fetchReportRows({
+    required int profileId,
+    DateTime? startDate,
+    DateTime? endDate,
+    List<int>? selectedCategoryIds,
+  }) async {
+    final db = await _dbHelper.database;
+    final args = <Object?>[profileId];
+    var filter = '';
+    if (startDate != null && endDate != null) {
+      filter += ' AND date(t.transaction_date) BETWEEN ? AND ?';
+      args.add(startDate.toIso8601String().split('T')[0]);
+      args.add(endDate.toIso8601String().split('T')[0]);
+    }
+    if (selectedCategoryIds != null && selectedCategoryIds.isNotEmpty) {
+      filter += ' AND t.category_id IN (${selectedCategoryIds.join(',')})';
     }
 
+    final results = await db.rawQuery('''
+      SELECT t.*, c.name AS category, pm.name AS payment_method
+      FROM ($categorySpendingSql) t
+      LEFT JOIN categories c ON t.category_id = c.category_id
+      LEFT JOIN payment_methods pm
+        ON t.payment_method_id = pm.payment_method_id
+      WHERE t.profile_id = ?$filter
+      ORDER BY t.transaction_id, t.split_item_id
+    ''', args);
+
+    return [
+      for (final row in results)
+        _ReportRow(
+          transactionId: row['transaction_id'] as int,
+          date: row['transaction_date'] as String,
+          category: row['category'] as String? ?? 'Uncategorized',
+          amount: (row['amount'] as num).toDouble(),
+          itemName: row['item_name'] as String? ?? '',
+          paymentMethod: row['payment_method'] as String? ?? 'Unknown',
+          note: row['note'] as String? ?? '',
+        ),
+    ];
+  }
+
+  // Joins the items of each split expense back into one row.
+  List<_ReportRow> _mergeSplitItems(List<_ReportRow> rows) {
+    final merged = <int, _ReportRow>{};
+    for (final row in rows) {
+      final previous = merged[row.transactionId];
+      merged[row.transactionId] = previous == null
+          ? row
+          : _ReportRow(
+              transactionId: row.transactionId,
+              date: row.date,
+              category: previous.category == row.category
+                  ? row.category
+                  : 'Multiple categories',
+              amount: previous.amount + row.amount,
+              itemName: '',
+              paymentMethod: row.paymentMethod,
+              note: row.note,
+            );
+    }
+    return merged.values.toList();
+  }
+
+  void _sortReportRows(List<_ReportRow> rows, SortOption option) {
+    int compare(_ReportRow a, _ReportRow b) => switch (option) {
+      SortOption.dateDesc => b.date.compareTo(a.date),
+      SortOption.dateAsc => a.date.compareTo(b.date),
+      SortOption.amountHighLow => b.amount.compareTo(a.amount),
+      SortOption.amountLowHigh => a.amount.compareTo(b.amount),
+    };
+    // Dart's sort may reorder ties, so keep items of one expense together.
+    mergeSort(rows, compare: compare);
+  }
+
+  Map<String, double> _categoryTotals(List<_ReportRow> rows) {
+    final totals = <String, double>{};
+    for (final row in rows) {
+      totals[row.category] = (totals[row.category] ?? 0.0) + row.amount;
+    }
+    final sorted = totals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return Map.fromEntries(sorted);
+  }
+
+  // Header followed by data. Cells are either String or double.
+  List<List<Object>> _buildReportTable(
+    List<_ReportRow> rows, {
+    required bool includeItemizedDetails,
+    required bool includePaymentMethod,
+    required bool includeNotes,
+  }) {
+    return [
+      [
+        'Date',
+        'Category',
+        'Amount',
+        if (includeItemizedDetails) 'Item Name',
+        if (includePaymentMethod) 'Payment Method',
+        if (includeNotes) 'Note',
+      ],
+      for (final row in rows)
+        [
+          row.date,
+          row.category,
+          _roundMoney(row.amount),
+          if (includeItemizedDetails) row.itemName,
+          if (includePaymentMethod) row.paymentMethod,
+          if (includeNotes) row.note,
+        ],
+    ];
+  }
+
+  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+
+  String _csvCell(Object value) {
+    final text = '$value';
+    if (!text.contains(RegExp('[",\r\n]'))) return text;
+    return '"${text.replaceAll('"', '""')}"';
+  }
+
+  Future<String> _reportPath(String extension) async {
     final tempDir = await getTemporaryDirectory();
     final timestamp = DateTime.now()
         .toIso8601String()
         .replaceAll(':', '-')
         .split('.')
         .first;
-    final filePath = join(tempDir.path, 'expense_report_$timestamp.csv');
+    return join(tempDir.path, 'expense_report_$timestamp.$extension');
+  }
 
-    final file = File(filePath);
-    await file.writeAsString(csvBuffer.toString());
-
+  Future<String> _writeCsv(List<List<Object>> table) async {
+    final filePath = await _reportPath('csv');
+    final lines = table.map((row) => '${row.map(_csvCell).join(',')}\n');
+    await File(filePath).writeAsString(lines.join());
     return filePath;
   }
 
-  Future<String> _exportExcel(
-    List<Map<String, dynamic>> results,
-    bool includePaymentMethod,
-    bool includeNotes,
-    bool includeItemizedDetails,
-    bool includeSummary,
+  Future<String> _writeExcel(
+    List<List<Object>> table,
+    Map<String, double>? categoryTotals,
   ) async {
-    var excel = Excel.createExcel();
-    Sheet sheetObject = excel['Sheet1'];
+    CellValue toCell(Object value) =>
+        value is double ? DoubleCellValue(value) : TextCellValue('$value');
 
-    // Header
-    List<String> headers = ['Date', 'Category', 'Amount'];
-    if (includeItemizedDetails) headers.addAll(['Item Name', 'Item Amount']);
-    if (includePaymentMethod) headers.add('Payment Method');
-    if (includeNotes) headers.add('Note');
-
-    sheetObject.appendRow(headers.map((e) => TextCellValue(e)).toList());
-
-    // Rows
-    for (var row in results) {
-      final date = row['transaction_date'] ?? '';
-      final category = row['category'] ?? 'Uncategorized';
-      final amount = row['amount'] ?? 0;
-
-      List<CellValue> rowData = [
-        TextCellValue('$date'),
-        TextCellValue('$category'),
-        DoubleCellValue(double.tryParse('$amount') ?? 0.0),
-      ];
-
-      if (includeItemizedDetails) {
-        rowData.add(TextCellValue(row['split_item_name'] ?? ''));
-        rowData.add(
-          DoubleCellValue(
-            double.tryParse('${row['split_amount'] ?? 0}') ?? 0.0,
-          ),
-        );
-      }
-
-      if (includePaymentMethod) {
-        rowData.add(TextCellValue(row['payment_method'] ?? 'Unknown'));
-      }
-
-      if (includeNotes) {
-        rowData.add(TextCellValue(row['note'] ?? ''));
-      }
-
-      sheetObject.appendRow(rowData);
+    final excel = Excel.createExcel();
+    final sheet = excel['Sheet1'];
+    for (final row in table) {
+      sheet.appendRow(row.map(toCell).toList());
     }
 
-    // Summary Sheet
-    if (includeSummary) {
-      final summarySheet = excel['Summary'];
-      summarySheet.appendRow([
+    if (categoryTotals != null) {
+      final summary = excel['Summary'];
+      summary.appendRow([
         TextCellValue('Category'),
         TextCellValue('Total Amount'),
       ]);
-
-      final Map<String, double> categoryTotals = {};
-      for (var row in results) {
-        final category = row['category'] as String? ?? 'Uncategorized';
-        final amount = double.tryParse(row['amount'].toString()) ?? 0.0;
-        categoryTotals[category] = (categoryTotals[category] ?? 0.0) + amount;
-      }
-
-      // Sort summary by amount descending
-      final sortedEntries = categoryTotals.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-
-      for (var entry in sortedEntries) {
-        summarySheet.appendRow([
+      for (final entry in categoryTotals.entries) {
+        summary.appendRow([
           TextCellValue(entry.key),
-          DoubleCellValue(entry.value),
+          DoubleCellValue(_roundMoney(entry.value)),
         ]);
       }
     }
 
-    final tempDir = await getTemporaryDirectory();
-    final timestamp = DateTime.now()
-        .toIso8601String()
-        .replaceAll(':', '-')
-        .split('.')
-        .first;
-    final filePath = join(tempDir.path, 'expense_report_$timestamp.xlsx');
-
-    final fileBytes = excel.save();
-    if (fileBytes != null) {
-      File(filePath)
-        ..createSync(recursive: true)
-        ..writeAsBytesSync(fileBytes);
-
-      return filePath;
-    }
-    throw Exception('Failed to save Excel file');
+    final bytes = excel.save();
+    if (bytes == null) throw Exception('Failed to save Excel file');
+    final filePath = await _reportPath('xlsx');
+    await File(filePath).writeAsBytes(bytes);
+    return filePath;
   }
 
   Future<void> saveFileToDevice(String filePath) async {
@@ -374,4 +339,24 @@ class DataManagementService {
       rethrow;
     }
   }
+}
+
+class _ReportRow {
+  final int transactionId;
+  final String date;
+  final String category;
+  final double amount;
+  final String itemName;
+  final String paymentMethod;
+  final String note;
+
+  const _ReportRow({
+    required this.transactionId,
+    required this.date,
+    required this.category,
+    required this.amount,
+    required this.itemName,
+    required this.paymentMethod,
+    required this.note,
+  });
 }

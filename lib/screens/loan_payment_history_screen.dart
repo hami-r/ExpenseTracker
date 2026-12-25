@@ -121,7 +121,7 @@ class LoanPaymentHistoryScreen extends StatelessWidget {
               Text(
                 'Car Loan • SBI Auto',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w500,
                   color: isDark
                       ? const Color(0xFF94a3b8)
@@ -288,7 +288,7 @@ class LoanPaymentHistoryScreen extends StatelessWidget {
                   Text(
                     payment['method'] as String,
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: Color(0xFF94a3b8),
                     ),
@@ -329,7 +329,7 @@ class LoanPaymentHistoryScreen extends StatelessWidget {
                     Text(
                       'Paid',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF10b981),
                       ),

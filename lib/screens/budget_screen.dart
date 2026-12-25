@@ -7,13 +7,18 @@ import '../database/services/category_service.dart';
 import '../models/category.dart';
 import 'set_budget_screen.dart';
 import '../providers/profile_provider.dart';
+import '../utils/amount_format.dart';
+import '../utils/color_helper.dart';
 import '../utils/icon_helper.dart';
 import 'package:provider/provider.dart';
 
 class BudgetScreen extends StatefulWidget {
   final int refreshTrigger;
 
-  const BudgetScreen({super.key, this.refreshTrigger = 0});
+  /// A budget was saved, so other screens are out of date.
+  final VoidCallback? onChanged;
+
+  const BudgetScreen({super.key, this.refreshTrigger = 0, this.onChanged});
 
   @override
   State<BudgetScreen> createState() => _BudgetScreenState();
@@ -34,16 +39,15 @@ class _BudgetScreenState extends State<BudgetScreen> {
   List<Budget> _budgets = [];
   Map<int?, double> _monthlySpending = {};
   List<Category> _categories = [];
+  List<BudgetSuggestion> _suggestions = [];
 
   List<Budget> get _categoryBudgets =>
       _budgets.where((budget) => budget.categoryId != null).toList();
 
   int? _lastProfileId;
 
-  NumberFormat get _currencyFormat => NumberFormat.currency(
-    symbol: context.watch<ProfileProvider>().currencySymbol,
-    decimalDigits: 0,
-  );
+  MoneyFormat get _currencyFormat =>
+      MoneyFormat(context.watch<ProfileProvider>().currencySymbol);
 
   @override
   void initState() {
@@ -104,6 +108,20 @@ class _BudgetScreenState extends State<BudgetScreen> {
             profileId: profileId,
           );
 
+          final now = DateTime.now();
+          final isPast = DateTime(
+            year,
+            month,
+          ).isBefore(DateTime(now.year, now.month));
+          final known = {for (final c in _categories) c.categoryId};
+          _suggestions = isPast
+              ? []
+              : (await _budgetService.getSuggestions(
+                  _userId!,
+                  profileId: profileId,
+                  budgeted: {for (final b in _categoryBudgets) b.categoryId!},
+                )).where((s) => known.contains(s.categoryId)).toList();
+
           // Only category budgets should count toward the visible total.
           _totalBudget = _categoryBudgets.fold(
             0.0,
@@ -158,7 +176,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 8,
-                        ).copyWith(bottom: 100),
+                        ).copyWith(bottom: 180),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -168,18 +186,23 @@ class _BudgetScreenState extends State<BudgetScreen> {
                               primaryDarkColor,
                             ),
                             const SizedBox(height: 24),
-                            Text(
-                              'Budget Categories',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: isDark
-                                    ? Colors.white
-                                    : const Color(0xFF30353E),
+                            if (_categoryBudgets.isNotEmpty) ...[
+                              Text(
+                                'Budget Categories',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark
+                                      ? Colors.white
+                                      : const Color(0xFF30353E),
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 16),
-                            ..._buildCategoryList(isDark),
+                              const SizedBox(height: 16),
+                              ..._buildCategoryList(isDark),
+                              const SizedBox(height: 12),
+                            ],
+                            if (_suggestions.isNotEmpty)
+                              ..._buildSuggestions(isDark, primaryColor),
                           ],
                         ),
                       ),
@@ -193,29 +216,13 @@ class _BudgetScreenState extends State<BudgetScreen> {
           bottom: 100,
         ), // Adjusted to clear BottomNavigationBar
         child: FloatingActionButton.extended(
-          onPressed: () async {
-            if (_userId == null) return;
-            final needsRefresh = await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => SetBudgetScreen(
-                  userId: _userId!,
-                  month: _selectedDate.month,
-                  year: _selectedDate.year,
-                  existingBudgets: _budgets,
-                ),
-              ),
-            );
-            if (needsRefresh == true) {
-              _loadData();
-            }
-          },
+          onPressed: _openSetBudget,
           backgroundColor: primaryColor,
           elevation: 6,
           extendedPadding: const EdgeInsets.symmetric(horizontal: 24),
-          label: const Text(
-            'Set New Budget',
-            style: TextStyle(
+          label: Text(
+            _categoryBudgets.isEmpty ? 'Set budget' : 'Edit budget',
+            style: const TextStyle(
               fontWeight: FontWeight.bold,
               color: Colors.white,
               fontSize: 16,
@@ -225,6 +232,127 @@ class _BudgetScreenState extends State<BudgetScreen> {
         ),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+    );
+  }
+
+  Future<void> _openSetBudget([
+    List<BudgetSuggestion> suggestions = const [],
+  ]) async {
+    if (_userId == null) return;
+    final needsRefresh = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => SetBudgetScreen(
+          userId: _userId!,
+          month: _selectedDate.month,
+          year: _selectedDate.year,
+          existingBudgets: _budgets,
+          suggested: {for (final s in suggestions) s.categoryId: s.limit},
+        ),
+      ),
+    );
+    if (needsRefresh == true && mounted) {
+      _loadData();
+      widget.onChanged?.call();
+    }
+  }
+
+  List<Widget> _buildSuggestions(bool isDark, Color primaryColor) {
+    final title = isDark ? Colors.white : const Color(0xFF30353E);
+    return [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Suggested for you',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: title,
+              ),
+            ),
+          ),
+          if (_suggestions.length > 1)
+            TextButton(
+              onPressed: () => _openSetBudget(_suggestions),
+              child: const Text('Use all'),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      for (final suggestion in _suggestions)
+        _buildSuggestion(suggestion, isDark, title, primaryColor),
+    ];
+  }
+
+  Widget _buildSuggestion(
+    BudgetSuggestion suggestion,
+    bool isDark,
+    Color titleColor,
+    Color primaryColor,
+  ) {
+    final category = _categories.firstWhere(
+      (c) => c.categoryId == suggestion.categoryId,
+    );
+    final color = ColorHelper.fromHex(category.colorHex);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1a2c2b) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(IconHelper.getIcon(category.iconName), color: color),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  category.name,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: titleColor,
+                  ),
+                ),
+                Text(
+                  'You usually spend '
+                  '${_currencyFormat.format(suggestion.usual.round())}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.grey[400] : const Color(0xFF717782),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: FilledButton.tonal(
+                onPressed: () => _openSetBudget([suggestion]),
+                style: FilledButton.styleFrom(
+                  backgroundColor: primaryColor.withValues(alpha: 0.15),
+                  foregroundColor: titleColor,
+                ),
+                child: Text('Set ${_currencyFormat.format(suggestion.limit)}'),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -245,26 +373,28 @@ class _BudgetScreenState extends State<BudgetScreen> {
             onPressed: () => _changeMonth(-1),
             color: isDark ? Colors.white : const Color(0xFF30353E),
           ),
-          Column(
-            children: [
-              Text(
-                monthYear,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: -0.5,
-                  color: isDark ? Colors.white : const Color(0xFF30353E),
+          Expanded(
+            child: Column(
+              children: [
+                Text(
+                  monthYear,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -0.5,
+                    color: isDark ? Colors.white : const Color(0xFF30353E),
+                  ),
                 ),
-              ),
-              Text(
-                'Budget Cycle',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: isDark ? Colors.grey[400] : const Color(0xFF717782),
+                Text(
+                  'Budget Cycle',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: isDark ? Colors.grey[400] : const Color(0xFF717782),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.chevron_right_rounded, size: 28),
@@ -305,7 +435,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
             ),
             const SizedBox(height: 12),
             Text(
-              'No budget set for this month.',
+              'No budget for this month',
               style: TextStyle(
                 fontWeight: FontWeight.w600,
                 color: isDark ? Colors.grey[400] : Colors.grey[600],
@@ -313,7 +443,11 @@ class _BudgetScreenState extends State<BudgetScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Tap "Set New Budget" to add category limits.',
+              _suggestions.isEmpty
+                  ? 'Set a limit for food, shopping or anything else, and see '
+                        'how much you have left.'
+                  : 'Pick a suggestion below, or set your own.',
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
                 color: isDark ? Colors.grey[600] : Colors.grey[500],
@@ -473,22 +607,6 @@ class _BudgetScreenState extends State<BudgetScreen> {
   }
 
   List<Widget> _buildCategoryList(bool isDark) {
-    if (_categoryBudgets.isEmpty) {
-      return [
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Text(
-              'No category budgets set for this month.',
-              style: TextStyle(
-                color: isDark ? Colors.grey[400] : const Color(0xFF717782),
-              ),
-            ),
-          ),
-        ),
-      ];
-    }
-
     return _categoryBudgets.map((b) => _buildCategoryItem(b, isDark)).toList();
   }
 

@@ -7,6 +7,7 @@ import '../models/reimbursement_payment.dart';
 import '../database/services/reimbursement_service.dart';
 import 'package:provider/provider.dart';
 import '../providers/profile_provider.dart';
+import '../utils/amount_format.dart';
 import '../widgets/delete_confirmation_dialog.dart';
 
 class ReimbursementDetailScreen extends StatefulWidget {
@@ -408,9 +409,8 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
   Widget _buildMainCard(bool isDark) {
     if (_reimbursement == null) return const SizedBox.shrink();
 
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final remainingBalance =
         _reimbursement!.amount - _reimbursement!.totalReimbursed;
@@ -493,7 +493,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
           Text(
             'REMAINING BALANCE',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.5,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF94a3b8),
@@ -534,7 +534,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
                         Text(
                           'APPROVED',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.bold,
                             letterSpacing: 1,
                             color: isDark
@@ -561,7 +561,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
                         Text(
                           'TOTAL CLAIM',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.bold,
                             letterSpacing: 1,
                             color: isDark
@@ -623,7 +623,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
                   child: Text(
                     '${(progress * 100).toStringAsFixed(0)}% Complete',
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.bold,
                       color: isDark
                           ? const Color(0xFF34d399)
@@ -704,7 +704,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
                       Text(
                         'CATEGORY',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                           letterSpacing: 1,
                           color: isDark
@@ -787,7 +787,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.bold,
                   letterSpacing: 1,
                   color: isDark
@@ -827,9 +827,8 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
       );
     }
 
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Column(
@@ -945,7 +944,7 @@ class _ReimbursementDetailScreenState extends State<ReimbursementDetailScreen> {
               Text(
                 'Processed',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   color: isDark
                       ? const Color(0xFF94a3b8)
                       : const Color(0xFF94a3b8),

@@ -12,6 +12,7 @@ import '../../utils/icon_helper.dart';
 import '../../utils/color_helper.dart';
 import '../../providers/profile_provider.dart';
 import 'package:provider/provider.dart';
+import '../utils/amount_format.dart';
 import '../widgets/delete_confirmation_dialog.dart';
 
 class SplitExpenseDetailScreen extends StatefulWidget {
@@ -504,17 +505,19 @@ class _SplitExpenseDetailScreenState extends State<SplitExpenseDetailScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                amount
-                    .toStringAsFixed(0)
-                    .replaceAllMapped(
-                      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-                      (Match m) => '${m[1]},',
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    MoneyFormat(
+                      context.read<ProfileProvider>().currencySymbol,
+                    ).digits(amount),
+                    style: TextStyle(
+                      fontSize: 48,
+                      fontWeight: FontWeight.w900,
+                      color: isDark ? Colors.white : const Color(0xFF0f172a),
                     ),
-                style: TextStyle(
-                  fontSize: 48,
-                  fontWeight: FontWeight.w900,
-                  color: isDark ? Colors.white : const Color(0xFF0f172a),
+                  ),
                 ),
               ),
             ],
@@ -611,7 +614,7 @@ class _SplitExpenseDetailScreenState extends State<SplitExpenseDetailScreen> {
                 Text(
                   (category?.name ?? '').toUpperCase(),
                   style: const TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF94a3b8),
                     letterSpacing: 0.5,
@@ -621,7 +624,9 @@ class _SplitExpenseDetailScreenState extends State<SplitExpenseDetailScreen> {
             ),
           ),
           Text(
-            '${context.read<ProfileProvider>().currencySymbol} ${item.amount.toStringAsFixed(0)}',
+            MoneyFormat(
+              context.read<ProfileProvider>().currencySymbol,
+            ).format(item.amount),
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
@@ -671,7 +676,7 @@ class _SplitExpenseDetailScreenState extends State<SplitExpenseDetailScreen> {
                 const Text(
                   'DATE',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF94a3b8),
                     letterSpacing: 0.5,
@@ -723,7 +728,7 @@ class _SplitExpenseDetailScreenState extends State<SplitExpenseDetailScreen> {
                     const Text(
                       'NOTE',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF94a3b8),
                         letterSpacing: 0.5,

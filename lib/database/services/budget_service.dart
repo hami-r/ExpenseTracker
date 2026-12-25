@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import '../../models/budget.dart';
+import '../category_spending.dart';
 import '../database_helper.dart';
 
 class BudgetService {
@@ -88,7 +89,97 @@ class BudgetService {
           AND (year > ? OR (year = ? AND month > ?))
           $updateProfileClause
         ''', updateArgs);
+
+      // Months that were already opened have their own copy of the budgets, so
+      // a category that is new here has to be added to them too.
+      await db.rawInsert(
+        '''
+        INSERT INTO budgets (
+          user_id, profile_id, category_id, amount, month, year,
+          created_at, updated_at
+        )
+        SELECT DISTINCT b.user_id, b.profile_id, ?, ?, b.month, b.year, ?, ?
+        FROM budgets b
+        WHERE b.user_id = ?
+          AND b.profile_id IS ?
+          AND (b.year > ? OR (b.year = ? AND b.month > ?))
+          AND NOT EXISTS (
+            SELECT 1 FROM budgets x
+            WHERE x.user_id = b.user_id
+              AND x.profile_id IS b.profile_id
+              AND x.month = b.month
+              AND x.year = b.year
+              AND x.category_id = ?
+          )
+        ''',
+        [
+          budget.categoryId,
+          budget.amount,
+          DateTime.now().toIso8601String(),
+          DateTime.now().toIso8601String(),
+          budget.userId,
+          budget.profileId,
+          budget.year,
+          budget.year,
+          budget.month,
+          budget.categoryId,
+        ],
+      );
     }
+  }
+
+  /// Removes the limit of a category from this month and any later month that
+  /// already has its own copy. Earlier months keep theirs.
+  Future<void> removeBudget(
+    int userId,
+    int categoryId,
+    int month,
+    int year, {
+    required int profileId,
+  }) async {
+    final db = await _dbHelper.database;
+    await db.transaction((txn) async {
+      const from =
+          'user_id = ? AND profile_id = ? AND (year > ? OR (year = ? AND month >= ?))';
+      final fromArgs = [userId, profileId, year, year, month];
+      final months = await txn.query(
+        'budgets',
+        distinct: true,
+        columns: ['month', 'year'],
+        where: '$from AND category_id = ?',
+        whereArgs: [...fromArgs, categoryId],
+      );
+      await txn.delete(
+        'budgets',
+        where: '$from AND category_id = ?',
+        whereArgs: [...fromArgs, categoryId],
+      );
+
+      // A month with no rows copies the budgets of an earlier month, which
+      // would bring the limit back. An empty overall row keeps it empty.
+      for (final row in months) {
+        final left = await txn.query(
+          'budgets',
+          where: 'user_id = ? AND profile_id = ? AND month = ? AND year = ?',
+          whereArgs: [userId, profileId, row['month'], row['year']],
+          limit: 1,
+        );
+        if (left.isNotEmpty) continue;
+        final now = DateTime.now();
+        await txn.insert(
+          'budgets',
+          Budget(
+            userId: userId,
+            profileId: profileId,
+            amount: 0,
+            month: row['month'] as int,
+            year: row['year'] as int,
+            createdAt: now,
+            updatedAt: now,
+          ).toMap(),
+        );
+      }
+    });
   }
 
   // Fetch budgets for a given user, month, and year.
@@ -144,6 +235,16 @@ class BudgetService {
     // Clone them into the requested (new) month
     final List<Budget> clonedBudgets = [];
     await db.transaction((txn) async {
+      // Dashboard and Budget load together, and must not both copy them.
+      final copied = await txn.query(
+        'budgets',
+        where: 'user_id = ? AND month = ? AND year = ?$profileClause',
+        whereArgs: args,
+      );
+      if (copied.isNotEmpty) {
+        clonedBudgets.addAll(copied.map(Budget.fromMap));
+        return;
+      }
       for (var row in latestPastBudgets) {
         final clonedBudget = Budget(
           userId: userId,
@@ -192,9 +293,8 @@ class BudgetService {
 
     final List<Map<String, dynamic>> result = await db.rawQuery('''
       SELECT category_id, SUM(amount) as total_spent
-      FROM transactions
+      FROM ($categorySpendingSql)
       WHERE user_id = ? 
-        AND parent_transaction_id IS NULL
         AND transaction_date >= ?
         AND transaction_date < ?
         $profileClause
@@ -215,5 +315,65 @@ class BudgetService {
     spending[null] = overallSpent;
 
     return spending;
+  }
+
+  /// Limits worth setting, from what was spent per category in the last three
+  /// months. Biggest first, leaving out [budgeted] categories.
+  Future<List<BudgetSuggestion>> getSuggestions(
+    int userId, {
+    int? profileId,
+    Set<int> budgeted = const {},
+    DateTime? now,
+  }) async {
+    final today = now ?? DateTime.now();
+    final totals = <int, double>{};
+    var months = 0;
+    for (var back = 1; back <= 3; back++) {
+      final month = DateTime(today.year, today.month - back);
+      final spending = await getMonthlySpending(
+        userId,
+        month.month,
+        month.year,
+        profileId: profileId,
+      );
+      // Months before the app was used would pull the average down.
+      if ((spending[null] ?? 0) <= 0) continue;
+      months++;
+      spending.forEach((category, amount) {
+        if (category == null || budgeted.contains(category)) return;
+        totals[category] = (totals[category] ?? 0) + amount;
+      });
+    }
+
+    final suggestions = [
+      for (final MapEntry(:key, :value) in totals.entries)
+        BudgetSuggestion(key, value / months),
+    ].where((s) => s.limit > 0).toList();
+    suggestions.sort((a, b) => b.usual.compareTo(a.usual));
+    return suggestions.take(5).toList();
+  }
+}
+
+class BudgetSuggestion {
+  final int categoryId;
+
+  /// The average for a month.
+  final double usual;
+
+  const BudgetSuggestion(this.categoryId, this.usual);
+
+  /// A round number about 5 to 10% under the usual amount.
+  double get limit {
+    final target = usual * 0.95;
+    final step = target >= 10000
+        ? 1000
+        : target >= 2000
+        ? 500
+        : target >= 500
+        ? 100
+        : target >= 100
+        ? 50
+        : 10;
+    return (target / step).floor() * step.toDouble();
   }
 }

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as path;
+import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../database/services/data_management_service.dart';
 import '../database/services/category_service.dart';
 import '../models/category.dart';
+import '../providers/profile_provider.dart';
 import '../widgets/custom_date_picker.dart';
 
 class ExportReportScreen extends StatefulWidget {
@@ -606,7 +608,7 @@ class _ExportReportScreenState extends State<ExportReportScreen> {
           child: Text(
             label.toUpperCase(),
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               color: Theme.of(
                 context,
@@ -1027,6 +1029,7 @@ class _ExportReportScreenState extends State<ExportReportScreen> {
     try {
       final filePath = await _dataManagementService.exportReport(
         format: _fileFormat == 'xlsx' ? ExportFormat.excel : ExportFormat.csv,
+        profileId: context.read<ProfileProvider>().activeProfileId,
         startDate: _dateRangeType == 'custom' ? _startDate : null,
         endDate: _dateRangeType == 'custom' ? _endDate : null,
         includeItemizedDetails: _includeItemizedDetails,

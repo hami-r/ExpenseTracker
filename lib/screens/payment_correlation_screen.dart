@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../database/category_spending.dart';
 import '../database/database_helper.dart';
 import '../database/services/payment_method_service.dart';
 import '../database/services/user_service.dart';
@@ -158,11 +159,10 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
              t.payment_method_id,
              COALESCE(SUM(t.amount), 0) AS total
       FROM categories c
-      INNER JOIN transactions t ON c.category_id = t.category_id
+      INNER JOIN ($categorySpendingSql) t ON c.category_id = t.category_id
       WHERE t.user_id = ?
         AND date(t.transaction_date) >= ?
         AND date(t.transaction_date) <= ?
-        AND t.parent_transaction_id IS NULL
         ${profileId != null ? 'AND t.profile_id = $profileId' : ''}
       GROUP BY c.category_id, t.payment_method_id
       ORDER BY total DESC
@@ -392,7 +392,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                     Text(
                       'MOST USED MODE',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.4,
                         color: isDark ? Colors.grey[500] : Colors.grey[500],
@@ -465,7 +465,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
           child: Text(
             'PAYMENT METHODS',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: Colors.grey[500],
@@ -534,7 +534,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                 Text(
                   freq,
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.8,
                     color: isDark ? Colors.grey[500] : Colors.grey[500],
@@ -591,7 +591,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
           Text(
             'CATEGORY SPLIT',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: Colors.grey[500],
@@ -682,7 +682,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                   Text(
                     s.method.name,
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.8,
                       color: Colors.grey[500],
@@ -743,7 +743,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                 Text(
                   'INSIGHT',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.4,
                     color: isDark

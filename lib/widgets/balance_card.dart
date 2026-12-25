@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 
 class BalanceCard extends StatelessWidget {
@@ -49,9 +49,8 @@ class BalanceCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            NumberFormat.currency(
-              symbol: context.watch<ProfileProvider>().currencySymbol,
-              decimalDigits: 2,
+            MoneyFormat(
+              context.watch<ProfileProvider>().currencySymbol,
             ).format(amount),
             style: Theme.of(context).textTheme.headlineLarge?.copyWith(
               color: Colors.white,

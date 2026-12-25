@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class AppTheme {
@@ -71,7 +72,7 @@ class AppTheme {
               color: const Color(0xFF475569),
             ),
             labelSmall: GoogleFonts.plusJakartaSans(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
               letterSpacing: 1,
               color: const Color(0xFF64748b),
@@ -86,6 +87,9 @@ class AppTheme {
       ),
 
       appBarTheme: AppBarTheme(
+        // Flutter guesses this from the bar color, and takes transparent for
+        // black.
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
         backgroundColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
@@ -193,7 +197,7 @@ class AppTheme {
               color: const Color(0xFF94a3b8),
             ),
             labelSmall: GoogleFonts.plusJakartaSans(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
               letterSpacing: 1,
               color: const Color(0xFF64748b),
@@ -208,6 +212,9 @@ class AppTheme {
       ),
 
       appBarTheme: AppBarTheme(
+        // Flutter guesses this from the bar color, and takes transparent for
+        // black.
+        systemOverlayStyle: SystemUiOverlayStyle.light,
         backgroundColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,

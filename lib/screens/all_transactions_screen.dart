@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -5,6 +7,7 @@ import '../models/transaction_item.dart';
 import '../database/services/all_transactions_service.dart';
 import '../utils/color_helper.dart';
 import '../utils/icon_helper.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 import 'transaction_details_screen.dart';
 import 'loan_detail_screen.dart';
@@ -12,11 +15,19 @@ import 'iou_detail_screen.dart';
 import 'receivable_detail_screen.dart';
 import 'reimbursement_detail_screen.dart';
 import 'split_expense_detail_screen.dart';
+import '../widgets/expense_swipe.dart';
 
 class AllTransactionsScreen extends StatefulWidget {
   final int refreshTrigger;
 
-  const AllTransactionsScreen({super.key, this.refreshTrigger = 0});
+  /// Something was changed here, so other screens are out of date.
+  final VoidCallback? onChanged;
+
+  const AllTransactionsScreen({
+    super.key,
+    this.refreshTrigger = 0,
+    this.onChanged,
+  });
 
   @override
   State<AllTransactionsScreen> createState() => _AllTransactionsScreenState();
@@ -29,8 +40,14 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
   final List<TransactionItem> _transactions = [];
   bool _isLoading = false;
   bool _hasMore = true;
-  int _offset = 0;
-  final int _limit = 20;
+  static const int _limit = 20;
+
+  // Answers to older requests are dropped, as typing starts a new one each time.
+  int _request = 0;
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchTimer;
+  String _search = '';
+  ({int count, double spent})? _totals;
 
   TransactionSortOption _sortOption = TransactionSortOption.dateDesc;
   TransactionType? _selectedTypeFilter;
@@ -66,6 +83,8 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
+    _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -74,7 +93,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
   void didUpdateWidget(covariant AllTransactionsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.refreshTrigger != widget.refreshTrigger) {
-      _loadTransactions(refresh: true);
+      _reload();
     }
   }
 
@@ -87,37 +106,74 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
     }
   }
 
-  Future<void> _loadTransactions({bool refresh = false}) async {
-    if (_isLoading) return;
+  /// Loads the next page, or everything from the top with [refresh].
+  /// [count] is how many to load.
+  Future<void> _loadTransactions({
+    bool refresh = false,
+    int count = _limit,
+  }) async {
+    if (_isLoading && !refresh) return;
+    final request = ++_request;
     setState(() => _isLoading = true);
-
-    if (refresh) {
-      _offset = 0;
-      _transactions.clear();
-      _hasMore = true;
-    }
+    final profileId = context.read<ProfileProvider>().activeProfileId;
+    final typeFilter = _selectedTypeFilter != null
+        ? [_selectedTypeFilter!]
+        : null;
+    final search = _search;
 
     try {
-      final newTransactions = await _service.getTransactions(
-        limit: _limit,
-        offset: _offset,
+      final loaded = await _service.getTransactions(
+        limit: count,
+        offset: refresh ? 0 : _transactions.length,
         sortOption: _sortOption,
-        typeFilter: _selectedTypeFilter != null ? [_selectedTypeFilter!] : null,
-        profileId: mounted
-            ? context.read<ProfileProvider>().activeProfileId
-            : null,
+        typeFilter: typeFilter,
+        profileId: profileId,
+        search: search,
       );
-
+      final totals = search.isEmpty
+          ? null
+          : refresh
+          ? await _service.getTotals(
+              typeFilter: typeFilter,
+              profileId: profileId,
+              search: search,
+            )
+          : _totals;
+      if (!mounted || request != _request) return;
       setState(() {
-        _transactions.addAll(newTransactions);
-        _offset += newTransactions.length;
-        _hasMore = newTransactions.length == _limit;
+        if (refresh) _transactions.clear();
+        _transactions.addAll(loaded);
+        _totals = totals;
+        _hasMore = loaded.length == count;
         _isLoading = false;
       });
     } catch (e) {
-      setState(() => _isLoading = false);
       debugPrint('Error loading transactions: $e');
+      if (mounted && request == _request) setState(() => _isLoading = false);
     }
+  }
+
+  /// Loads the same rows again, so the list stays where it was scrolled to.
+  Future<void> _reload() => _loadTransactions(
+    refresh: true,
+    count: _transactions.length > _limit ? _transactions.length : _limit,
+  );
+
+  void _onChanged() {
+    if (!mounted) return;
+    _reload();
+    widget.onChanged?.call();
+  }
+
+  void _onSearchChanged(String text) {
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 250), () {
+      final search = text.trim();
+      if (!mounted || search == _search) return;
+      _search = search;
+      _loadTransactions(refresh: true);
+    });
+    setState(() {}); // Shows or hides the clear button.
   }
 
   void _updateFilter(TransactionType? type) {
@@ -187,6 +243,8 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
       ),
       body: Column(
         children: [
+          _buildSearchField(isDark, primaryColor),
+
           // Filters
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -233,12 +291,16 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             ),
           ),
 
+          if (_search.isNotEmpty && _totals != null) _buildTotals(isDark),
+
           // List
           Expanded(
             child: _transactions.isEmpty && !_isLoading
                 ? _buildEmptyState(isDark)
                 : ListView.builder(
                     controller: _scrollController,
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 120),
                     itemCount: _transactions.length + (_hasMore ? 1 : 0),
                     itemBuilder: (context, index) {
@@ -262,13 +324,87 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
                         children: [
                           if (showHeader)
                             _buildMonthHeader(transaction.date, isDark),
-                          _buildTransactionTile(transaction, isDark),
+                          if (transaction.type == TransactionType.expense)
+                            ExpenseSwipe(
+                              // Matches the margins of the row.
+                              bottomGap: 6,
+                              transactionId: transaction.id,
+                              name: transaction.title,
+                              onRemoved: () => setState(
+                                () => _transactions.remove(transaction),
+                              ),
+                              onChanged: _onChanged,
+                              child: _buildTransactionTile(transaction, isDark),
+                            )
+                          else
+                            _buildTransactionTile(transaction, isDark),
                         ],
                       );
                     },
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSearchField(bool isDark, Color primaryColor) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: TextField(
+        controller: _searchController,
+        onChanged: _onSearchChanged,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Search, e.g. DMart or petrol',
+          prefixIcon: const Icon(Icons.search_rounded),
+          suffixIcon: _searchController.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () {
+                    _searchController.clear();
+                    _onSearchChanged('');
+                  },
+                ),
+          filled: true,
+          fillColor: isDark ? const Color(0xFF1a2c2b) : Colors.white,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.grey[200]!,
+            ),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(color: primaryColor),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTotals(bool isDark) {
+    final totals = _totals!;
+    final spent = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
+    ).format(totals.spent);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          '${totals.count} found${totals.spent > 0 ? ' · $spent spent' : ''}',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: isDark ? Colors.white : const Color(0xFF30353E),
+          ),
+        ),
       ),
     );
   }
@@ -304,7 +440,9 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
           ),
           const SizedBox(height: 16),
           Text(
-            'No transactions found',
+            _search.isEmpty
+                ? 'No transactions found'
+                : 'Nothing found for "$_search"',
             style: TextStyle(
               color: isDark ? Colors.grey[400] : const Color(0xFF717782),
               fontSize: 16,
@@ -392,20 +530,21 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              '${isIncome ? "+" : "-"}${context.read<ProfileProvider>().currencySymbol}${item.amount.abs().toStringAsFixed(2)}',
+              '${isIncome ? "+" : "-"}${MoneyFormat(context.read<ProfileProvider>().currencySymbol).format(item.amount.abs())}',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 16,
                 color: amountColor,
               ),
             ),
-            if (item.status != null)
+            // An expense is always paid, so only loans and IOUs say it.
+            if (item.status != null && item.type != TransactionType.expense)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   item.status!.toUpperCase(),
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: _getStatusColor(item.status!, isDark),
                   ),
@@ -413,7 +552,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
               ),
           ],
         ),
-        onTap: () {
+        onTap: () async {
           if (item.type == TransactionType.expense ||
               item.type == TransactionType.income) {
             // Map to the structure expected by TransactionDetailsScreen
@@ -433,7 +572,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             };
 
             if (item.isSplit) {
-              Navigator.push(
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
                   builder: (context) =>
@@ -441,7 +580,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
                 ),
               );
             } else {
-              Navigator.push(
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
                   builder: (context) =>
@@ -451,7 +590,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             }
           } else if (item.type == TransactionType.loan ||
               item.type == TransactionType.loanPayment) {
-            Navigator.push(
+            await Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) => LoanDetailScreen(loanId: item.id),
@@ -459,7 +598,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             );
           } else if (item.type == TransactionType.iou ||
               item.type == TransactionType.iouPayment) {
-            Navigator.push(
+            await Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) => IOUDetailScreen(iouId: item.id),
@@ -467,7 +606,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             );
           } else if (item.type == TransactionType.receivable ||
               item.type == TransactionType.receivablePayment) {
-            Navigator.push(
+            await Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) =>
@@ -476,7 +615,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
             );
           } else if (item.type == TransactionType.reimbursement ||
               item.type == TransactionType.reimbursementPayment) {
-            Navigator.push(
+            await Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) =>
@@ -484,6 +623,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
               ),
             );
           }
+          _onChanged(); // It may have been edited or deleted.
         },
       ),
     );
@@ -527,7 +667,7 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
           color: Theme.of(context).colorScheme.primary,
         ),
@@ -537,7 +677,9 @@ class _AllTransactionsScreenState extends State<AllTransactionsScreen> {
 
   IconData _getIcon(TransactionItem item) {
     if (item.type == TransactionType.expense) {
-      return IconHelper.getIcon('category_rounded');
+      return item.isSplit && item.iconName == null
+          ? Icons.call_split_rounded
+          : IconHelper.getIcon(item.iconName);
     }
     if (item.type == TransactionType.loan) {
       return Icons.account_balance_wallet_rounded;

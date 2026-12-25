@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../database/services/iou_service.dart';
@@ -7,6 +6,7 @@ import '../database/services/loan_service.dart';
 import '../database/services/user_service.dart';
 import '../models/iou.dart';
 import '../models/loan.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 import 'iou_detail_screen.dart';
 import 'loan_detail_screen.dart';
@@ -65,9 +65,8 @@ class _LiabilitiesHistoryScreenState extends State<LiabilitiesHistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Scaffold(

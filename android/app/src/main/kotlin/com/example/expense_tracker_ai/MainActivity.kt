@@ -3,13 +3,18 @@ package com.example.expense_tracker_ai
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,10 +28,22 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
         private const val ERROR_SERVER_DISCONNECTED = 11
         private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
         private const val ERROR_LANGUAGE_UNAVAILABLE = 13
+
+        // Kept short: anything said while the recognizer restarts is lost.
+        private const val RESTART_DELAY_MS = 50L
+        private const val MAX_TRANSIENT_RETRIES = 3
+        private const val STOP_TIMEOUT_MS = 5000L
+        private const val SENTENCE_PAUSE_MS = 1000L
+
+        private const val ACTION_ADD_EXPENSE = "expense_tracker_ai.ADD_EXPENSE"
     }
 
     private val methodChannelName = "expense_tracker_ai/speech_control"
     private val eventChannelName = "expense_tracker_ai/speech_events"
+    private val shortcutChannelName = "expense_tracker_ai/shortcuts"
+
+    private var shortcutChannel: MethodChannel? = null
+    private var addExpenseRequested = false
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var recognizerIntent: Intent? = null
@@ -38,12 +55,74 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
     private var speechSessionCounter = 0L
     private var activeSpeechSessionId: Long? = null
     private var activeLocaleTag: String? = null
+    private var compatibilityRecognizerMode = false
+
+    // Only ever uses a recognizer that Android guarantees runs on the phone.
+    private var offlineOnly = false
     private var segmentedSessionRequested = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var restartRunnable: Runnable? = null
+    private var stopTimeoutRunnable: Runnable? = null
+    private var transientRetries = 0
+
+    // Words heard but not yet confirmed by a final result.
+    private var pendingPartial = ""
+    private var lastHeard = ""
+    private var lastHeardAt = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Reopening from recent apps repeats the old intent, so ignore that one.
+        val fromHistory =
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) {
+            addExpenseRequested = intent.action == ACTION_ADD_EXPENSE
+        }
+        publishAddExpenseShortcut()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_ADD_EXPENSE) {
+            addExpenseRequested = true
+            shortcutChannel?.invokeMethod("addExpense", null)
+        }
+    }
+
+    /** Shown when the app icon is long-pressed; can be dragged to the home screen. */
+    private fun publishAddExpenseShortcut() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        try {
+            val shortcut = ShortcutInfo.Builder(this, "add_expense")
+                .setShortLabel("Add expense")
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_add))
+                .setIntent(
+                    Intent(this, MainActivity::class.java).setAction(ACTION_ADD_EXPENSE)
+                )
+                .build()
+            getSystemService(ShortcutManager::class.java)?.dynamicShortcuts =
+                listOf(shortcut)
+        } catch (e: RuntimeException) {
+            // Some launchers limit or refuse shortcuts; the app works without it.
+            Log.w("MainActivity", "Could not add the shortcut", e)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        shortcutChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shortcutChannelName)
+                .apply {
+                    setMethodCallHandler { call, result ->
+                        if (call.method == "takeAddExpense") {
+                            result.success(addExpenseRequested)
+                            addExpenseRequested = false
+                        } else {
+                            result.notImplemented()
+                        }
+                    }
+                }
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
             .setStreamHandler(this)
@@ -58,7 +137,12 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
                     "startListening" -> {
                         val args = call.arguments as? Map<*, *>
                         val locale = args?.get("locale") as? String
+                        offlineOnly = args?.get("offline") == true
                         startListening(locale, result)
+                    }
+
+                    "downloadOfflineSpeech" -> {
+                        result.success(downloadOfflineSpeech())
                     }
 
                     "stopListening" -> {
@@ -89,16 +173,56 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
         eventSink = null
     }
 
+    private fun isXiaomiFamilyDevice(): Boolean {
+        val manufacturer = Build.MANUFACTURER.lowercase(Locale.US)
+        val brand = Build.BRAND.lowercase(Locale.US)
+        return manufacturer.contains("xiaomi") ||
+            manufacturer.contains("redmi") ||
+            manufacturer.contains("poco") ||
+            brand.contains("xiaomi") ||
+            brand.contains("redmi") ||
+            brand.contains("poco")
+    }
+
+    private fun canListenOffline(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+
+    /** Asks Android to get the language used last. False if it cannot be asked. */
+    private fun downloadOfflineSpeech(): Boolean {
+        val intent = recognizerIntent
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            intent == null || !canListenOffline()
+        ) {
+            return false
+        }
+        val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        recognizer.triggerModelDownload(intent)
+        mainHandler.postDelayed({ recognizer.destroy() }, 5000L)
+        return true
+    }
+
+    private fun createRecognizer(): SpeechRecognizer =
+        if (offlineOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        } else {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        }
+
     private fun ensureRecognizer(locale: String?, recreate: Boolean = false): Boolean {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        val available =
+            if (offlineOnly) canListenOffline() else SpeechRecognizer.isRecognitionAvailable(this)
+        if (!available) {
             return false
         }
 
         activeLocaleTag = locale?.takeIf { it.isNotBlank() } ?: Locale.getDefault().toLanguageTag()
-        segmentedSessionRequested = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        segmentedSessionRequested =
+            !compatibilityRecognizerMode &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         if (recreate || speechRecognizer == null) {
             teardownRecognizer()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer = createRecognizer()
             speechRecognizer?.setRecognitionListener(recognitionListener)
         }
 
@@ -110,16 +234,23 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 20000L)
-            putExtra(
-                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                4000L
-            )
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 60000L)
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE,
                 activeLocaleTag
             )
+
+            // These must be Int: the recognizer ignores Long values.
+            if (!compatibilityRecognizerMode) {
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    20000
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    4000
+                )
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 60000)
+            }
 
             if (segmentedSessionRequested) {
                 putExtra(
@@ -145,12 +276,25 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
             return
         }
 
+        compatibilityRecognizerMode = isXiaomiFamilyDevice()
+
         if (!ensureRecognizer(locale, recreate = true)) {
-            result.error("NOT_AVAILABLE", "Speech recognizer is not available", null)
+            result.error(
+                "NOT_AVAILABLE",
+                if (offlineOnly) {
+                    "This phone has no offline speech. Type instead, or choose Google AI."
+                } else {
+                    "Speech recognizer is not available"
+                },
+                null
+            )
             return
         }
 
         clearPendingRestart()
+        clearStopTimeout()
+        pendingPartial = ""
+        transientRetries = 0
         manualStop = false
         continuousListeningActive = true
         speechSessionCounter += 1
@@ -169,10 +313,16 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
     }
 
     private fun stopListeningInternal() {
+        val betweenAttempts = restartRunnable != null
         clearPendingRestart()
         manualStop = true
         continuousListeningActive = false
         listeningSessionActive = false
+        if (betweenAttempts) {
+            // Nothing is running, so no callback would ever end the session.
+            finishLogicalSession(emitDone = true)
+            return
+        }
         try {
             speechRecognizer?.stopListening()
         } catch (_: Throwable) {
@@ -183,9 +333,77 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
             }
         }
         emitStatus("processing")
+        clearStopTimeout()
+        stopTimeoutRunnable = Runnable {
+            stopTimeoutRunnable = null
+            finishLogicalSession(emitDone = true)
+        }
+        mainHandler.postDelayed(stopTimeoutRunnable!!, STOP_TIMEOUT_MS)
+    }
+
+    private fun clearStopTimeout() {
+        stopTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        stopTimeoutRunnable = null
+    }
+
+    /**
+     * Compares newly heard text with [pendingPartial] and returns the text to
+     * show. Recognizers drop words in two ways that this repairs:
+     * - They shorten what they heard, from "I paid for coffee" to "I paid". The
+     *   longer text is kept.
+     * - After a pause they start over with the next sentence without confirming
+     *   the previous one. The previous sentence is saved first.
+     */
+    private fun mergeWithPending(spoken: String): String {
+        val now = SystemClock.elapsedRealtime()
+        val afterPause = now - lastHeardAt >= SENTENCE_PAUSE_MS
+        val previous = lastHeard
+        lastHeard = spoken
+        lastHeardAt = now
+
+        if (pendingPartial.startsWith("$spoken ", ignoreCase = true)) {
+            return pendingPartial
+        }
+        if (startsNewSentence(spoken, previous, afterPause)) {
+            flushPendingPartial()
+        }
+        return spoken
+    }
+
+    private fun startsNewSentence(
+        spoken: String,
+        previous: String,
+        afterPause: Boolean
+    ): Boolean {
+        val pendingWords = wordCount(pendingPartial)
+        if (pendingWords < 2) return false
+
+        val firstWordChanged = !spoken.substringBefore(' ')
+            .equals(pendingPartial.substringBefore(' '), ignoreCase = true)
+        // The text had already restarted, but with the same first word.
+        val restartedEarlier = wordCount(previous) * 2 <= pendingWords &&
+            spoken.startsWith("$previous ", ignoreCase = true)
+
+        return wordCount(spoken) * 2 <= pendingWords ||
+            restartedEarlier ||
+            (afterPause && firstWordChanged)
+    }
+
+    private fun wordCount(text: String): Int {
+        return text.split(' ').count { it.isNotBlank() }
+    }
+
+    /** Keeps words the recognizer heard but dropped before a final result. */
+    private fun flushPendingPartial() {
+        val text = pendingPartial
+        pendingPartial = ""
+        if (text.isNotEmpty()) {
+            emitResult(text, true)
+        }
     }
 
     private fun cancelListeningInternal() {
+        pendingPartial = ""
         clearPendingRestart()
         manualStop = true
         continuousListeningActive = false
@@ -201,7 +419,7 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
     private fun startRecognizerAttempt() {
         speechRecognizer?.startListening(recognizerIntent)
         listeningSessionActive = true
-        emitStatus("listening")
+        // "ready" is sent from onReadyForSpeech, once the microphone is open.
     }
 
     private fun clearPendingRestart() {
@@ -217,10 +435,17 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
         return error == SpeechRecognizer.ERROR_NO_MATCH ||
             error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
             error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-            error == ERROR_SERVER_DISCONNECTED
+            error == ERROR_SERVER_DISCONNECTED ||
+            isTransientError(error)
     }
 
-    private fun scheduleRestart(forceRecreate: Boolean = false, delayMs: Long = 700L) {
+    /** Errors that often clear up on a retry, but could also repeat forever. */
+    private fun isTransientError(error: Int): Boolean {
+        return transientRetries < MAX_TRANSIENT_RETRIES &&
+            (error == SpeechRecognizer.ERROR_CLIENT || error == ERROR_TOO_MANY_REQUESTS)
+    }
+
+    private fun scheduleRestart(forceRecreate: Boolean = false, delayMs: Long = RESTART_DELAY_MS) {
         if (manualStop || !continuousListeningActive || activeSpeechSessionId == null) {
             return
         }
@@ -263,6 +488,8 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
 
     private fun finishLogicalSession(emitDone: Boolean = false) {
         clearPendingRestart()
+        clearStopTimeout()
+        flushPendingPartial()
         continuousListeningActive = false
         listeningSessionActive = false
 
@@ -272,6 +499,7 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
         emitStatus("notListening")
         activeSpeechSessionId = null
         activeLocaleTag = null
+        compatibilityRecognizerMode = false
         segmentedSessionRequested = false
     }
 
@@ -326,6 +554,12 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
     }
 
     private fun errorMessage(error: Int): String {
+        if (offlineOnly &&
+            (error == ERROR_LANGUAGE_NOT_SUPPORTED || error == ERROR_LANGUAGE_UNAVAILABLE)
+        ) {
+            return "Offline speech for this language is not on your phone. " +
+                "Download it once, or choose Google AI."
+        }
         return when (error) {
             SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
             SpeechRecognizer.ERROR_CLIENT -> "Client side error"
@@ -375,7 +609,10 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
                 .orEmpty()
 
             if (spoken.isNotEmpty()) {
-                emitResult(spoken, true)
+                val text = mergeWithPending(spoken)
+                pendingPartial = ""
+                transientRetries = 0
+                emitResult(text, true)
             }
         }
 
@@ -387,24 +624,44 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
                 return
             }
 
-            scheduleRestart(delayMs = 350L)
+            flushPendingPartial()
+            scheduleRestart()
         }
 
         override fun onError(error: Int) {
             listeningSessionActive = false
-            val isManualClientError = manualStop && error == SpeechRecognizer.ERROR_CLIENT
-            if (isManualClientError) {
+            flushPendingPartial()
+            // Stopping without having said anything more is not a failure.
+            val isNormalStop = manualStop &&
+                (error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            if (isNormalStop) {
                 finishLogicalSession()
                 return
             }
 
             if (shouldAutoRestart(error)) {
+                val transient = isTransientError(error)
+                if (transient) transientRetries += 1
                 val forceRecreate =
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    transient ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == ERROR_SERVER_DISCONNECTED
-                val restartDelay =
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 700L
+                val restartDelay = when (error) {
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY, ERROR_TOO_MANY_REQUESTS -> 1200L
+                    SpeechRecognizer.ERROR_CLIENT, ERROR_SERVER_DISCONNECTED -> 300L
+                    else -> RESTART_DELAY_MS
+                }
                 scheduleRestart(forceRecreate = forceRecreate, delayMs = restartDelay)
+                return
+            }
+
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+                !compatibilityRecognizerMode
+            ) {
+                compatibilityRecognizerMode = true
+                scheduleRestart(forceRecreate = true, delayMs = 200L)
                 return
             }
 
@@ -421,7 +678,12 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
                 .orEmpty()
 
             if (spoken.isNotEmpty()) {
-                emitResult(spoken, true)
+                val text = mergeWithPending(spoken)
+                pendingPartial = ""
+                transientRetries = 0
+                emitResult(text, true)
+            } else {
+                flushPendingPartial()
             }
 
             if (manualStop || !continuousListeningActive) {
@@ -440,7 +702,9 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
                 .orEmpty()
 
             if (spoken.isNotEmpty()) {
-                emitResult(spoken, false)
+                pendingPartial = mergeWithPending(spoken)
+                transientRetries = 0
+                emitResult(pendingPartial, false)
             }
         }
 
@@ -464,13 +728,24 @@ class MainActivity : FlutterFragmentActivity(), EventChannel.StreamHandler {
 
     private fun destroyRecognizer() {
         clearPendingRestart()
+        clearStopTimeout()
+        pendingPartial = ""
         manualStop = true
         continuousListeningActive = false
         listeningSessionActive = false
         activeSpeechSessionId = null
         activeLocaleTag = null
+        compatibilityRecognizerMode = false
         segmentedSessionRequested = false
         teardownRecognizer()
+    }
+
+    /** Never keep listening once the app is off screen. Words so far are kept. */
+    override fun onStop() {
+        if (continuousListeningActive) {
+            stopListeningInternal()
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {

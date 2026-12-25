@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/amount_format.dart';
 import '../models/budget.dart';
 import '../models/category.dart';
 import '../database/services/budget_service.dart';
@@ -15,12 +16,16 @@ class SetBudgetScreen extends StatefulWidget {
   final int year;
   final List<Budget> existingBudgets;
 
+  /// Limits to fill in for the person to check, by category.
+  final Map<int, double> suggested;
+
   const SetBudgetScreen({
     super.key,
     required this.userId,
     required this.month,
     required this.year,
     required this.existingBudgets,
+    this.suggested = const {},
   });
 
   @override
@@ -35,6 +40,9 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
   bool _isLoading = true;
 
   final Map<int, TextEditingController> _categoryControllers = {};
+
+  /// Categories that had a limit when this screen opened.
+  final Set<int> _saved = {};
 
   @override
   void initState() {
@@ -53,9 +61,11 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             .where((b) => b.categoryId == cat.categoryId)
             .firstOrNull;
 
-        if (b != null && b.amount > 0) {
+        if (b != null) _saved.add(cat.categoryId!);
+        final amount = b?.amount ?? widget.suggested[cat.categoryId];
+        if (amount != null) {
           activeCategories.add(cat);
-          final ctrl = TextEditingController(text: b.amount.toInt().toString());
+          final ctrl = TextEditingController(text: amountToInput(amount));
           _categoryControllers[cat.categoryId!] = ctrl;
         }
       }
@@ -95,6 +105,20 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             );
           }
         }
+      }
+    }
+
+    // Closed with X, or left without an amount.
+    for (final categoryId in _saved) {
+      final text = _categoryControllers[categoryId]?.text.trim() ?? '';
+      if (text.isEmpty) {
+        await _budgetService.removeBudget(
+          widget.userId,
+          categoryId,
+          widget.month,
+          widget.year,
+          profileId: profileId,
+        );
       }
     }
 
@@ -188,7 +212,7 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             ),
           ),
           child: const Text(
-            'Save Boundaries',
+            'Save budget',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ),

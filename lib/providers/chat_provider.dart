@@ -4,6 +4,7 @@ import '../models/chat_message.dart';
 class ChatProvider extends ChangeNotifier {
   final List<ChatMessage> _messages = [];
   final List<Map<String, String>> _geminiHistory = [];
+  List<String> _suggestions = const [];
   String _financialContext = '';
   int? _userId;
   int? _profileId;
@@ -11,6 +12,9 @@ class ChatProvider extends ChangeNotifier {
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<Map<String, String>> get geminiHistory =>
       List.unmodifiable(_geminiHistory);
+
+  /// Questions to tap, kept while the chat is.
+  List<String> get suggestions => _suggestions;
   String get financialContext => _financialContext;
   int? get userId => _userId;
   int? get profileId => _profileId;
@@ -35,6 +39,11 @@ class ChatProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSuggestions(List<String> suggestions) {
+    _suggestions = List.unmodifiable(suggestions);
+    notifyListeners();
+  }
+
   void setContext({
     required String financialContext,
     required int userId,
@@ -49,6 +58,7 @@ class ChatProvider extends ChangeNotifier {
   void clearChat() {
     _messages.clear();
     _geminiHistory.clear();
+    _suggestions = const [];
     _financialContext = '';
     _userId = null;
     _profileId = null;

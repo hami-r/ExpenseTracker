@@ -10,16 +10,23 @@ import 'split_expense_detail_screen.dart';
 import 'all_transactions_screen.dart';
 import 'budget_screen.dart';
 import 'natural_language_entry_screen.dart';
+import 'reports_loans_screen.dart';
 import 'scan_receipt_screen.dart';
 import '../database/services/analytics_service.dart';
+import '../database/services/budget_service.dart';
 import '../database/services/transaction_service.dart';
 import '../database/services/user_service.dart';
 import '../database/services/category_service.dart';
 import '../database/services/payment_method_service.dart';
 import '../models/transaction.dart' as model;
 import '../models/category.dart';
+import '../models/budget.dart';
+import '../models/month_status.dart';
 import '../models/payment_method.dart';
+import '../services/shortcut_service.dart';
+import '../utils/amount_format.dart';
 import '../utils/icon_helper.dart';
+import '../widgets/expense_swipe.dart';
 import '../providers/profile_provider.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -36,15 +43,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Services
   final AnalyticsService _analyticsService = AnalyticsService();
+  final BudgetService _budgetService = BudgetService();
   final TransactionService _transactionService = TransactionService();
   final UserService _userService = UserService();
   final CategoryService _categoryService = CategoryService();
   final PaymentMethodService _paymentMethodService = PaymentMethodService();
+  final ShortcutService _shortcuts = const ShortcutService();
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _shortcuts.listen(_openAddExpense);
+    });
+  }
+
+  @override
+  void dispose() {
+    _shortcuts.stop();
+    super.dispose();
   }
 
   Map<String, double> _weeklySpending = {};
@@ -53,8 +71,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<int, PaymentMethod> _paymentMethodsMap = {};
   double _todaySpending = 0.0;
   double _monthSpending = 0.0;
+  double _lastMonthSoFar = 0.0;
+  double _budgetTotal = 0.0;
+  double _budgetSpent = 0.0;
   bool _isLoading = true;
   bool _isQuickAIMenuOpen = false;
+  bool _isAddExpenseOpen = false;
 
   @override
   void didChangeDependencies() {
@@ -77,6 +99,12 @@ class _HomeScreenState extends State<HomeScreen> {
         final now = DateTime.now();
         final startOfMonth = DateTime(now.year, now.month, 1);
         final endOfMonth = DateTime(now.year, now.month + 1, 0);
+        final startOfLastMonth = DateTime(now.year, now.month - 1, 1);
+        final lastDayOfLastMonth = DateTime(now.year, now.month, 0);
+        // 31 March is compared with all of February.
+        final sameDayLastMonth = now.day >= lastDayOfLastMonth.day
+            ? lastDayOfLastMonth
+            : DateTime(now.year, now.month - 1, now.day);
 
         // Load analytics and transactions in parallel
         final results = await Future.wait([
@@ -107,6 +135,24 @@ class _HomeScreenState extends State<HomeScreen> {
             endOfMonth,
             profileId: profileId,
           ), // Month
+          _analyticsService.getTotalSpending(
+            user.userId!,
+            startOfLastMonth,
+            sameDayLastMonth,
+            profileId: profileId,
+          ),
+          _budgetService.getBudgets(
+            user.userId!,
+            now.month,
+            now.year,
+            profileId: profileId,
+          ),
+          _budgetService.getMonthlySpending(
+            user.userId!,
+            now.month,
+            now.year,
+            profileId: profileId,
+          ),
         ]);
 
         if (mounted) {
@@ -133,6 +179,17 @@ class _HomeScreenState extends State<HomeScreen> {
             _paymentMethodsMap = paymentMethodsMap;
             _todaySpending = results[5] as double;
             _monthSpending = results[6] as double;
+            _lastMonthSoFar = results[7] as double;
+            // Counted like the Budget screen: only categories with a budget.
+            final budgets = (results[8] as List<Budget>).where(
+              (budget) => budget.categoryId != null,
+            );
+            final spentByCategory = results[9] as Map<int?, double>;
+            _budgetTotal = budgets.fold(0, (sum, b) => sum + b.amount);
+            _budgetSpent = budgets.fold(
+              0,
+              (sum, b) => sum + (spentByCategory[b.categoryId] ?? 0),
+            );
             _isLoading = false;
           });
         }
@@ -180,8 +237,15 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               AllTransactionsScreen(
                 refreshTrigger: _transactionsRefreshTrigger,
+                onChanged: () {
+                  _loadData();
+                  setState(() => _budgetRefreshTrigger++);
+                },
               ),
-              BudgetScreen(refreshTrigger: _budgetRefreshTrigger),
+              BudgetScreen(
+                refreshTrigger: _budgetRefreshTrigger,
+                onChanged: _loadData,
+              ),
               const ProfileScreen(),
             ],
           ),
@@ -261,21 +325,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Consumer<ProfileProvider>(
-                        builder: (context, profileProvider, child) {
-                          return Text(
-                            'Active Region: ${profileProvider.profileName}',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w500,
-                              color: isDark
-                                  ? const Color(0xFF64748b)
-                                  : const Color(0xFF94a3b8),
-                            ),
-                          );
-                        },
-                      ),
                     ],
                   ),
                 ),
@@ -283,7 +332,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Quick AI Menu (double-tap on + to toggle)
+          // Quick AI Menu (long-press + to toggle)
           Positioned(
             left: 0,
             right: 0,
@@ -327,74 +376,93 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'TODAY',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 1.2,
+                            color: isDark
+                                ? const Color(0xFF94a3b8)
+                                : const Color(0xFF64748b),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          dateFormat.format(now),
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF0f172a),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Row(
                     children: [
-                      Text(
-                        'TODAY',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 1.2,
-                          color: isDark
-                              ? const Color(0xFF94a3b8)
-                              : const Color(0xFF64748b),
-                        ),
+                      _buildIconButton(
+                        Icons.calendar_today_rounded,
+                        isDark,
+                        tooltip: 'Calendar',
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const ExpenseCalendarScreen(),
+                            ),
+                          );
+                        },
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        dateFormat.format(now),
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: isDark
-                              ? Colors.white
-                              : const Color(0xFF0f172a),
-                        ),
+                      const SizedBox(width: 4),
+                      _buildIconButton(
+                        Icons.pie_chart_rounded,
+                        isDark,
+                        tooltip: 'Spending by category',
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const DetailedSpendingAnalyticsScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 4),
+                      _buildIconButton(
+                        Icons.account_balance_rounded,
+                        isDark,
+                        tooltip: 'Reports and loans',
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (context) => const ReportsLoansScreen(),
+                            ),
+                          );
+                          if (mounted) _refreshHomeData();
+                        },
                       ),
                     ],
-                  ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      reverse: true,
-                      child: Row(
-                        children: [
-                          _buildIconButton(
-                            Icons.calendar_today_rounded,
-                            isDark,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      const ExpenseCalendarScreen(),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 12),
-                          _buildIconButton(
-                            Icons.pie_chart_rounded,
-                            isDark,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      const DetailedSpendingAnalyticsScreen(),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
                   ),
                 ],
               ),
             ),
           ),
+
+          SliverToBoxAdapter(child: _buildEntryButtons(isDark)),
+          if (!_isLoading)
+            SliverToBoxAdapter(
+              child: _buildMonthStatus(isDark, currencySymbol),
+            ),
 
           // Weekly Spending Chart
           SliverToBoxAdapter(
@@ -417,7 +485,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'WEEKLY SPENDING',
+                      'LAST 7 DAYS',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -429,7 +497,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 24),
                     SizedBox(
-                      height: 192,
+                      height: 164,
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -438,6 +506,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             return _buildBarColumn(
                               ['M', 'T', 'W', 'T', 'F', 'S', 'S'][index],
                               0.0,
+                              '',
                               index == 6,
                               isDark,
                             );
@@ -471,6 +540,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           return _buildBarColumn(
                             label,
                             amount / maxSpending, // Normalize
+                            amount > 0
+                                ? MoneyFormat(currencySymbol).compact(amount)
+                                : '',
                             isToday,
                             isDark,
                           );
@@ -492,7 +564,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Expanded(
                     child: _buildStatsCard(
                       'Today',
-                      _formatStatsAmount(_todaySpending, currencySymbol),
+                      MoneyFormat(currencySymbol).format(_todaySpending),
                       false,
                       isDark,
                     ),
@@ -500,14 +572,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 16),
                   Expanded(
                     child: _buildStatsCard(
-                      'Week',
+                      '7 days',
                       // Calculate week total from weekly map
-                      _formatStatsAmount(
-                        _weeklySpending.values.fold(
-                          0.0,
+                      MoneyFormat(currencySymbol).format(
+                        _weeklySpending.values.fold<double>(
+                          0,
                           (sum, value) => sum + value,
                         ),
-                        currencySymbol,
                       ),
                       true,
                       isDark,
@@ -517,7 +588,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Expanded(
                     child: _buildStatsCard(
                       'Month',
-                      _formatStatsAmount(_monthSpending, currencySymbol),
+                      MoneyFormat(currencySymbol).format(_monthSpending),
                       false,
                       isDark,
                     ),
@@ -534,25 +605,23 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'TRANSACTIONS',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 1,
-                      color: isDark
-                          ? const Color(0xFF94a3b8)
-                          : const Color(0xFF64748b),
+                  Flexible(
+                    child: Text(
+                      'TRANSACTIONS',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1,
+                        color: isDark
+                            ? const Color(0xFF94a3b8)
+                            : const Color(0xFF64748b),
+                      ),
                     ),
                   ),
                   TextButton(
                     onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const AllTransactionsScreen(),
-                        ),
-                      ).then((_) => _loadData()); // Reload when returning
+                      setState(() => _selectedIndex = 1);
                     },
                     style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
@@ -600,7 +669,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             const SizedBox(height: 16),
                             Text(
-                              'No recent transactions',
+                              'No expenses yet. Tap Type, Speak or Scan to add one.',
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: isDark ? Colors.grey : Colors.grey[600],
                               ),
@@ -627,58 +697,70 @@ class _HomeScreenState extends State<HomeScreen> {
 
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 16),
-                        child: _buildTransactionCard(
-                          transaction.note?.isNotEmpty == true
+                        child: ExpenseSwipe(
+                          transactionId: transaction.transactionId!,
+                          name: transaction.note?.isNotEmpty == true
                               ? transaction.note!
                               : (category?.name ?? 'Expense'),
-                          formattedDate,
-                          paymentMethod?.name,
-                          transaction.amount.toString(),
-                          icon,
-                          color,
-                          transaction.isSplit,
-                          isDark,
-                          currencySymbol,
-                          onTap: () async {
-                            final transactionMap = {
-                              'id': transaction.transactionId,
-                              'userId': transaction.userId,
-                              'title': transaction.note ?? 'Expense',
-                              'date': transaction.transactionDate,
-                              'amount': transaction.amount,
-                              'categoryId': transaction.categoryId,
-                              'paymentMethodId': transaction.paymentMethodId,
-                              'category': category?.name ?? 'Uncategorized',
-                              'paymentMethod': paymentMethod?.name ?? 'Unknown',
-                              'icon': icon,
-                              'color': color,
-                              'note': transaction.note ?? '',
-                            };
+                          onRemoved: () => setState(
+                            () => _recentTransactions.remove(transaction),
+                          ),
+                          onChanged: _refreshHomeData,
+                          child: _buildTransactionCard(
+                            transaction.note?.isNotEmpty == true
+                                ? transaction.note!
+                                : (category?.name ?? 'Expense'),
+                            formattedDate,
+                            paymentMethod?.name,
+                            MoneyFormat(
+                              currencySymbol,
+                            ).format(transaction.amount),
+                            icon,
+                            color,
+                            transaction.isSplit,
+                            isDark,
+                            onTap: () async {
+                              final transactionMap = {
+                                'id': transaction.transactionId,
+                                'userId': transaction.userId,
+                                'title': transaction.note ?? 'Expense',
+                                'date': transaction.transactionDate,
+                                'amount': transaction.amount,
+                                'categoryId': transaction.categoryId,
+                                'paymentMethodId': transaction.paymentMethodId,
+                                'category': category?.name ?? 'Uncategorized',
+                                'paymentMethod':
+                                    paymentMethod?.name ?? 'Unknown',
+                                'icon': icon,
+                                'color': color,
+                                'note': transaction.note ?? '',
+                              };
 
-                            if (transaction.isSplit) {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      SplitExpenseDetailScreen(
-                                        transaction: transactionMap,
-                                      ),
-                                ),
-                              );
-                            } else {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      TransactionDetailsScreen(
-                                        transaction: transactionMap,
-                                      ),
-                                ),
-                              );
-                            }
-                            // Reload data in case of changes/deletion
-                            _loadData();
-                          },
+                              if (transaction.isSplit) {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        SplitExpenseDetailScreen(
+                                          transaction: transactionMap,
+                                        ),
+                                  ),
+                                );
+                              } else {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        TransactionDetailsScreen(
+                                          transaction: transactionMap,
+                                        ),
+                                  ),
+                                );
+                              }
+                              // Reload data in case of changes/deletion
+                              if (mounted) _refreshHomeData();
+                            },
+                          ),
                         ),
                       );
                     }, childCount: _recentTransactions.length),
@@ -692,6 +774,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildIconButton(
     IconData icon,
     bool isDark, {
+    required String tooltip,
     VoidCallback? onTap,
     Color? color,
   }) {
@@ -704,58 +787,82 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Material(
         color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: onTap,
-          child: Icon(
-            icon,
-            size: 20,
-            color:
-                color ??
-                (isDark ? const Color(0xFFcbd5e1) : const Color(0xFF475569)),
+        child: Tooltip(
+          message: tooltip,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: onTap,
+            child: Icon(
+              icon,
+              size: 20,
+              color:
+                  color ??
+                  (isDark ? const Color(0xFFcbd5e1) : const Color(0xFF475569)),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildBarColumn(String day, double height, bool isToday, bool isDark) {
+  Widget _buildBarColumn(
+    String day,
+    double height,
+    String amount,
+    bool isToday,
+    bool isDark,
+  ) {
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            Expanded(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 500),
-                  width: double.infinity,
-                  height: height * 192,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    color: isToday
-                        ? Theme.of(context).colorScheme.primary
-                        : isDark
-                        ? Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.15)
-                        : Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.2),
-                    boxShadow: isToday
-                        ? [
-                            BoxShadow(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.primary.withValues(alpha: 0.2),
-                              blurRadius: 12,
-                              spreadRadius: 0,
-                            ),
-                          ]
-                        : [],
+            if (amount.isNotEmpty)
+              SizedBox(
+                height: 16,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    amount,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isDark
+                          ? const Color(0xFFcbd5e1)
+                          : const Color(0xFF475569),
+                    ),
                   ),
+                ),
+              ),
+            const SizedBox(height: 4),
+            Flexible(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 500),
+                width: double.infinity,
+                height: height * 110,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  color: isToday
+                      ? Theme.of(context).colorScheme.primary
+                      : isDark
+                      ? Theme.of(
+                          context,
+                        ).colorScheme.primary.withValues(alpha: 0.15)
+                      : Theme.of(
+                          context,
+                        ).colorScheme.primary.withValues(alpha: 0.2),
+                  boxShadow: isToday
+                      ? [
+                          BoxShadow(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primary.withValues(alpha: 0.2),
+                            blurRadius: 12,
+                            spreadRadius: 0,
+                          ),
+                        ]
+                      : [],
                 ),
               ),
             ),
@@ -831,22 +938,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  String _formatStatsAmount(double amount, String currencySymbol) {
-    if (amount == 0) return '$currencySymbol 0';
-
-    final absolute = amount.abs();
-    if (absolute >= 1000) {
-      final compact = NumberFormat.compact(locale: 'en_IN').format(amount);
-      return '$currencySymbol $compact';
-    }
-
-    final hasFraction = amount != amount.truncateToDouble();
-    final formatted = hasFraction
-        ? amount.toStringAsFixed(1)
-        : amount.toStringAsFixed(0);
-    return '$currencySymbol $formatted';
-  }
-
   Widget _buildTransactionCard(
     String title,
     String date,
@@ -855,8 +946,7 @@ class _HomeScreenState extends State<HomeScreen> {
     IconData icon,
     Color iconColor,
     bool isSplit,
-    bool isDark,
-    String currencySymbol, {
+    bool isDark, {
     VoidCallback? onTap,
   }) {
     return GestureDetector(
@@ -917,13 +1007,16 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(height: 4),
                         Row(
                           children: [
-                            Text(
-                              date,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isDark
-                                    ? const Color(0xFF94a3b8)
-                                    : const Color(0xFF64748b),
+                            Flexible(
+                              child: Text(
+                                date,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark
+                                      ? const Color(0xFF94a3b8)
+                                      : const Color(0xFF64748b),
+                                ),
                               ),
                             ),
                             if (paymentMethod != null) ...[
@@ -961,7 +1054,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   Text(
-                    '$currencySymbol$amount',
+                    amount,
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -1000,7 +1093,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       Text(
                         'Split',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: Theme.of(context).colorScheme.primary,
                         ),
@@ -1015,21 +1108,207 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _openAddExpense() async {
+    if (_isAddExpenseOpen || !mounted) return;
+    _isAddExpenseOpen = true;
+    // It would cover the categories once the keyboard is up.
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    if (_isQuickAIMenuOpen) {
+      setState(() => _isQuickAIMenuOpen = false);
+    }
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => AddExpenseScreen(
+          quickEntry: true,
+          onUndone: () {
+            if (mounted) _refreshHomeData();
+          },
+        ),
+      ),
+    );
+    _isAddExpenseOpen = false;
+    if (saved == true && mounted) {
+      _refreshHomeData();
+    }
+  }
+
+  /// Opens a screen that can add an expense, one at a time.
+  Future<void> _openEntry(Widget screen) async {
+    if (_isAddExpenseOpen || !mounted) return;
+    _isAddExpenseOpen = true;
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    setState(() => _isQuickAIMenuOpen = false);
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (context) => screen),
+    );
+    _isAddExpenseOpen = false;
+    if (saved == true && mounted) _refreshHomeData();
+  }
+
+  Widget _buildEntryButtons(bool isDark) {
+    final primary = Theme.of(context).colorScheme.primary;
+    Widget button(IconData icon, String label, String hint, Widget screen) {
+      return Expanded(
+        child: Tooltip(
+          message: hint,
+          child: Material(
+            color: primary.withValues(alpha: isDark ? 0.2 : 0.12),
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () => _openEntry(screen),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Column(
+                  children: [
+                    Icon(icon, color: primary),
+                    const SizedBox(height: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? Colors.white : const Color(0xFF0f172a),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Row(
+        children: [
+          button(
+            Icons.keyboard_rounded,
+            'Type',
+            'Type what you bought',
+            const NaturalLanguageEntryScreen(),
+          ),
+          const SizedBox(width: 12),
+          button(
+            Icons.mic_rounded,
+            'Speak',
+            'Say what you bought',
+            const NaturalLanguageEntryScreen(startListening: true),
+          ),
+          const SizedBox(width: 12),
+          button(
+            Icons.document_scanner_rounded,
+            'Scan',
+            'Scan a receipt',
+            const ScanReceiptScreen(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMonthStatus(bool isDark, String currencySymbol) {
+    final status = MonthStatus.of(
+      budget: _budgetTotal,
+      spentOnBudget: _budgetSpent,
+      spent: _monthSpending,
+      lastMonthSoFar: _lastMonthSoFar,
+      today: DateTime.now(),
+      money: MoneyFormat(currencySymbol),
+    );
+    final color = status.isOver
+        ? (isDark ? const Color(0xFFf87171) : const Color(0xFFdc2626))
+        : Theme.of(context).colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      child: Material(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => setState(() => _selectedIndex = 2),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'This month',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark
+                              ? const Color(0xFF94a3b8)
+                              : const Color(0xFF64748b),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        status.title,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: status.isOver
+                              ? color
+                              : isDark
+                              ? Colors.white
+                              : const Color(0xFF0f172a),
+                        ),
+                      ),
+                      if (status.used != null) ...[
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: status.used,
+                            minHeight: 6,
+                            color: color,
+                            backgroundColor: isDark
+                                ? const Color(0xFF334155)
+                                : const Color(0xFFe2e8f0),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                      ] else
+                        const SizedBox(height: 2),
+                      Text(
+                        status.detail,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark
+                              ? const Color(0xFF94a3b8)
+                              : const Color(0xFF64748b),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: isDark
+                      ? const Color(0xFF64748b)
+                      : const Color(0xFF94a3b8),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCenterAddNavItem(bool isDark) {
     return GestureDetector(
-      onTap: () async {
-        if (_isQuickAIMenuOpen) {
-          setState(() => _isQuickAIMenuOpen = false);
-        }
-        final saved = await Navigator.push<bool>(
-          context,
-          MaterialPageRoute(builder: (context) => const AddExpenseScreen()),
-        );
-        if (saved == true) {
-          _refreshHomeData();
-        }
-      },
-      onDoubleTap: () {
+      onTap: _openAddExpense,
+      // Not a double tap: waiting for a second tap would delay every first one.
+      onLongPress: () {
         setState(() => _isQuickAIMenuOpen = !_isQuickAIMenuOpen);
       },
       child: Container(
@@ -1085,36 +1364,14 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icons.abc_rounded,
             label: 'Text / Voice AI',
             isDark: isDark,
-            onTap: () async {
-              setState(() => _isQuickAIMenuOpen = false);
-              final saved = await Navigator.push<bool>(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const NaturalLanguageEntryScreen(),
-                ),
-              );
-              if (saved == true) {
-                _refreshHomeData();
-              }
-            },
+            onTap: () => _openEntry(const NaturalLanguageEntryScreen()),
           ),
           const SizedBox(width: 10),
           _buildQuickAIMenuItem(
             icon: Icons.document_scanner_rounded,
             label: 'Receipt AI',
             isDark: isDark,
-            onTap: () async {
-              setState(() => _isQuickAIMenuOpen = false);
-              final saved = await Navigator.push<bool>(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ScanReceiptScreen(),
-                ),
-              );
-              if (saved == true) {
-                _refreshHomeData();
-              }
-            },
+            onTap: () => _openEntry(const ScanReceiptScreen()),
           ),
         ],
       ),
@@ -1182,6 +1439,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return InkWell(
       onTap: () {
+        // Categories, loans or imports may have changed there.
+        if (_selectedIndex == 3 && index != 3) _refreshHomeData();
         setState(() {
           _isQuickAIMenuOpen = false;
           _selectedIndex = index;
@@ -1207,7 +1466,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Text(
               label,
               style: TextStyle(
-                fontSize: 10,
+                fontSize: 11,
                 fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                 letterSpacing: 0.5,
                 color: isSelected

@@ -92,29 +92,44 @@ class LoanService {
     );
   }
 
-  // Update total paid
-  Future<void> updateLoanTotalPaid(int loanId, double totalPaid) async {
+  /// Records a payment and updates the loan together, so the two cannot get out
+  /// of step. [interestSaved] lowers what is still payable after a prepayment.
+  Future<void> recordLoanPayment(
+    LoanPayment payment, {
+    double interestSaved = 0,
+  }) async {
     final db = await _dbHelper.database;
-    final clampedTotalPaid = totalPaid < 0 ? 0.0 : totalPaid;
-    await db.rawUpdate(
-      '''
-      UPDATE loans
-      SET
-        total_paid = ?,
-        status = CASE
-          WHEN ? >= principal_amount THEN 'completed'
-          ELSE 'active'
-        END,
-        updated_at = ?
-      WHERE loan_id = ?
-      ''',
-      [
-        clampedTotalPaid,
-        clampedTotalPaid,
-        DateTime.now().toIso8601String(),
-        loanId,
-      ],
-    );
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'loans',
+        where: 'loan_id = ?',
+        whereArgs: [payment.loanId],
+      );
+      final loan = Loan.fromMap(rows.single);
+      final updated = Loan.fromMap({
+        ...rows.single,
+        'total_paid': loan.totalPaid + payment.paymentAmount,
+        'estimated_total_payable': loan.totalPayable - interestSaved,
+      });
+
+      await txn.insert('loan_payments', payment.toMap());
+      await txn.update(
+        'loans',
+        {
+          'total_paid': updated.totalPaid,
+          'estimated_total_payable': updated.estimatedTotalPayable,
+          'estimated_total_interest':
+              (loan.estimatedTotalInterest - interestSaved).clamp(
+                0.0,
+                double.infinity,
+              ),
+          'status': updated.isFullyPaid ? 'completed' : 'active',
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'loan_id = ?',
+        whereArgs: [payment.loanId],
+      );
+    });
   }
 
   // Get loan payments
@@ -127,16 +142,6 @@ class LoanService {
       orderBy: 'payment_date DESC',
     );
     return List.generate(maps.length, (i) => LoanPayment.fromMap(maps[i]));
-  }
-
-  // Create loan payment
-  Future<int> createLoanPayment(LoanPayment payment) async {
-    final db = await _dbHelper.database;
-    return await db.insert(
-      'loan_payments',
-      payment.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
   }
 
   // Delete loan payment
