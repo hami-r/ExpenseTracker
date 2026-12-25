@@ -299,7 +299,7 @@ class _EditPaymentMethodScreenState extends State<EditPaymentMethodScreen> {
                                                     Text(
                                                       'BANK NAME',
                                                       style: TextStyle(
-                                                        fontSize: 10,
+                                                        fontSize: 11,
                                                         fontWeight:
                                                             FontWeight.w600,
                                                         color: Colors.white
@@ -391,7 +391,7 @@ class _EditPaymentMethodScreenState extends State<EditPaymentMethodScreen> {
                                                 Text(
                                                   'VISA',
                                                   style: TextStyle(
-                                                    fontSize: 10,
+                                                    fontSize: 11,
                                                     fontWeight: FontWeight.bold,
                                                     color: Colors.white
                                                         .withValues(alpha: 0.8),

@@ -18,7 +18,10 @@ import 'package:provider/provider.dart';
 import 'add_expense_screen.dart';
 
 class NaturalLanguageEntryScreen extends StatefulWidget {
-  const NaturalLanguageEntryScreen({super.key});
+  /// Turns the microphone on straight away.
+  final bool startListening;
+
+  const NaturalLanguageEntryScreen({super.key, this.startListening = false});
 
   @override
   State<NaturalLanguageEntryScreen> createState() =>
@@ -52,15 +55,26 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
-    _speech
-      ..addListener(_onSpeechChanged)
-      ..init();
-    EntryEngine.load().then((engine) {
-      if (mounted) setState(() => _engine = engine);
+    _speech.addListener(_onSpeechChanged);
+    _prepare();
+  }
+
+  Future<void> _prepare() async {
+    final speechReady = _speech.init();
+    final engine = await EntryEngine.load();
+    final language = await SpeechLanguage.load();
+    if (!mounted) return;
+    setState(() {
+      _engine = engine;
+      _language = language;
     });
-    SpeechLanguage.load().then((language) {
-      if (mounted) setState(() => _language = language);
-    });
+    await speechReady;
+    if (!mounted || !widget.startListening) return;
+    if (_speech.available) {
+      await _toggleListening();
+    } else {
+      _onSpeechError(null, 'Voice is not available on this phone');
+    }
   }
 
   bool get _isActivelyListening => _speech.isActive;
@@ -388,7 +402,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       child: TextField(
         controller: _inputController,
         maxLines: null,
-        autofocus: true,
+        autofocus: !widget.startListening,
         style: GoogleFonts.plusJakartaSans(
           fontSize: 40,
           fontWeight: FontWeight.bold,
@@ -523,7 +537,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
               Text(
                 label.toUpperCase(),
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w800,
                   color: isDark ? Colors.white38 : Colors.black38,
                 ),

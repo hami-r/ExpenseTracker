@@ -508,7 +508,7 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
                       Text(
                         'Clears remaining balance completely',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w500,
                           color: isDark
                               ? const Color(0xFF94a3b8)
@@ -547,9 +547,8 @@ class _UpdateReceivableScreenState extends State<UpdateReceivableScreen> {
   Widget _buildSummaryCard(bool isDark) {
     if (_receivable == null) return const SizedBox.shrink();
 
-    final currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final previousBalance =
         _receivable!.principalAmount - _receivable!.totalReceived;

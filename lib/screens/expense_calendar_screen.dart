@@ -9,6 +9,7 @@ import '../models/category.dart';
 import 'transaction_details_screen.dart';
 import 'split_expense_detail_screen.dart';
 import '../providers/profile_provider.dart';
+import '../utils/amount_format.dart';
 import '../utils/icon_helper.dart';
 import 'package:provider/provider.dart';
 
@@ -500,7 +501,9 @@ class _ExpenseCalendarScreenState extends State<ExpenseCalendarScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            '${context.read<ProfileProvider>().currencySymbol}${_monthTotal.toStringAsFixed(1)}',
+                            MoneyFormat(
+                              context.read<ProfileProvider>().currencySymbol,
+                            ).format(_monthTotal),
                             style: TextStyle(
                               fontSize: 30,
                               fontWeight: FontWeight.bold,
@@ -686,7 +689,11 @@ class _ExpenseCalendarScreenState extends State<ExpenseCalendarScreen> {
                                   ),
                                   const SizedBox(width: 8),
                                   Text(
-                                    '${context.read<ProfileProvider>().currencySymbol}${transaction.amount}',
+                                    MoneyFormat(
+                                      context
+                                          .read<ProfileProvider>()
+                                          .currencySymbol,
+                                    ).format(transaction.amount),
                                     style: TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.bold,

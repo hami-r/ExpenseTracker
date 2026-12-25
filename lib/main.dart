@@ -13,12 +13,6 @@ import 'widgets/app_lock_gate.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-    ),
-  );
 
   // Encrypt keys saved by earlier versions even if AI is never opened again.
   const ApiKeyStore().migrate().catchError(
@@ -53,7 +47,16 @@ class ExpenseTrackerApp extends StatelessWidget {
           theme: themeProvider.lightTheme,
           darkTheme: themeProvider.darkTheme,
           themeMode: themeProvider.themeMode,
-          builder: (context, child) => AppLockGate(child: child!),
+          // Dark icons on light screens and light icons on dark ones. Without
+          // this, screens with no app bar showed white icons on white.
+          builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value:
+                (Theme.of(context).brightness == Brightness.dark
+                        ? SystemUiOverlayStyle.light
+                        : SystemUiOverlayStyle.dark)
+                    .copyWith(statusBarColor: Colors.transparent),
+            child: AppLockGate(child: child!),
+          ),
           // Temporarily use DatabaseTestScreen to verify database
           // Change back to SplashScreen after testing
           home: const SplashScreen(), // Change to DatabaseTestScreen() to test

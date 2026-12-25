@@ -392,7 +392,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                     Text(
                       'MOST USED MODE',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.4,
                         color: isDark ? Colors.grey[500] : Colors.grey[500],
@@ -465,7 +465,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
           child: Text(
             'PAYMENT METHODS',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: Colors.grey[500],
@@ -534,7 +534,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                 Text(
                   freq,
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.8,
                     color: isDark ? Colors.grey[500] : Colors.grey[500],
@@ -591,7 +591,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
           Text(
             'CATEGORY SPLIT',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: Colors.grey[500],
@@ -682,7 +682,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                   Text(
                     s.method.name,
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.8,
                       color: Colors.grey[500],
@@ -743,7 +743,7 @@ class _PaymentCorrelationScreenState extends State<PaymentCorrelationScreen> {
                 Text(
                   'INSIGHT',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.4,
                     color: isDark

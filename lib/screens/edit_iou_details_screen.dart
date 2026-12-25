@@ -547,7 +547,7 @@ class _EditIOUDetailsScreenState extends State<EditIOUDetailsScreen> {
                     Text(
                       'TOTAL YOU WILL REPAY',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 0.5,
                         color: Color(0xFF166534),
@@ -556,7 +556,7 @@ class _EditIOUDetailsScreenState extends State<EditIOUDetailsScreen> {
                     SizedBox(height: 2),
                     Text(
                       'Personal IOU (0% interest)',
-                      style: TextStyle(fontSize: 10, color: Color(0xFF64748b)),
+                      style: TextStyle(fontSize: 11, color: Color(0xFF64748b)),
                     ),
                   ],
                 ),

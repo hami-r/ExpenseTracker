@@ -273,7 +273,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           Text(
             label,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.5,
               color: isDark ? const Color(0xFF64748b) : const Color(0xFF9ca3af),

@@ -266,7 +266,7 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Color(0xFF94a3b8),
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.w500,
                     ),
                   ),

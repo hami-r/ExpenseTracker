@@ -16,12 +16,16 @@ class SetBudgetScreen extends StatefulWidget {
   final int year;
   final List<Budget> existingBudgets;
 
+  /// Limits to fill in for the person to check, by category.
+  final Map<int, double> suggested;
+
   const SetBudgetScreen({
     super.key,
     required this.userId,
     required this.month,
     required this.year,
     required this.existingBudgets,
+    this.suggested = const {},
   });
 
   @override
@@ -54,9 +58,12 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             .where((b) => b.categoryId == cat.categoryId)
             .firstOrNull;
 
-        if (b != null && b.amount > 0) {
+        final amount = b != null && b.amount > 0
+            ? b.amount
+            : widget.suggested[cat.categoryId];
+        if (amount != null) {
           activeCategories.add(cat);
-          final ctrl = TextEditingController(text: amountToInput(b.amount));
+          final ctrl = TextEditingController(text: amountToInput(amount));
           _categoryControllers[cat.categoryId!] = ctrl;
         }
       }
@@ -189,7 +196,7 @@ class _SetBudgetScreenState extends State<SetBudgetScreen> {
             ),
           ),
           child: const Text(
-            'Save Boundaries',
+            'Save budget',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ),

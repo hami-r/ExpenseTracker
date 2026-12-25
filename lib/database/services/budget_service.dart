@@ -181,6 +181,16 @@ class BudgetService {
     // Clone them into the requested (new) month
     final List<Budget> clonedBudgets = [];
     await db.transaction((txn) async {
+      // Dashboard and Budget load together, and must not both copy them.
+      final copied = await txn.query(
+        'budgets',
+        where: 'user_id = ? AND month = ? AND year = ?$profileClause',
+        whereArgs: args,
+      );
+      if (copied.isNotEmpty) {
+        clonedBudgets.addAll(copied.map(Budget.fromMap));
+        return;
+      }
       for (var row in latestPastBudgets) {
         final clonedBudget = Budget(
           userId: userId,
@@ -251,5 +261,65 @@ class BudgetService {
     spending[null] = overallSpent;
 
     return spending;
+  }
+
+  /// Limits worth setting, from what was spent per category in the last three
+  /// months. Biggest first, leaving out [budgeted] categories.
+  Future<List<BudgetSuggestion>> getSuggestions(
+    int userId, {
+    int? profileId,
+    Set<int> budgeted = const {},
+    DateTime? now,
+  }) async {
+    final today = now ?? DateTime.now();
+    final totals = <int, double>{};
+    var months = 0;
+    for (var back = 1; back <= 3; back++) {
+      final month = DateTime(today.year, today.month - back);
+      final spending = await getMonthlySpending(
+        userId,
+        month.month,
+        month.year,
+        profileId: profileId,
+      );
+      // Months before the app was used would pull the average down.
+      if ((spending[null] ?? 0) <= 0) continue;
+      months++;
+      spending.forEach((category, amount) {
+        if (category == null || budgeted.contains(category)) return;
+        totals[category] = (totals[category] ?? 0) + amount;
+      });
+    }
+
+    final suggestions = [
+      for (final MapEntry(:key, :value) in totals.entries)
+        BudgetSuggestion(key, value / months),
+    ].where((s) => s.limit > 0).toList();
+    suggestions.sort((a, b) => b.usual.compareTo(a.usual));
+    return suggestions.take(5).toList();
+  }
+}
+
+class BudgetSuggestion {
+  final int categoryId;
+
+  /// The average for a month.
+  final double usual;
+
+  const BudgetSuggestion(this.categoryId, this.usual);
+
+  /// A round number about 5 to 10% under the usual amount.
+  double get limit {
+    final target = usual * 0.95;
+    final step = target >= 10000
+        ? 1000
+        : target >= 2000
+        ? 500
+        : target >= 500
+        ? 100
+        : target >= 100
+        ? 50
+        : 10;
+    return (target / step).floor() * step.toDouble();
   }
 }

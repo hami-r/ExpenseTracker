@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/expense.dart';
 import 'package:provider/provider.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 
 class ExpenseCard extends StatelessWidget {
@@ -53,7 +54,7 @@ class ExpenseCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '-${context.read<ProfileProvider>().currencySymbol}${expense.amount.toStringAsFixed(2)}',
+                '-${MoneyFormat(context.read<ProfileProvider>().currencySymbol).format(expense.amount)}',
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: Colors.redAccent,

@@ -1228,7 +1228,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
       child: Text(
         label.toUpperCase(),
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
           letterSpacing: 1.2,
           color: isDark ? Colors.white24 : Colors.black26,
@@ -1246,7 +1246,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
           Text(
             DateFormat('h:mm a').format(msg.timestamp),
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               color: isDark ? Colors.white24 : Colors.black26,
             ),
           ),
@@ -1302,7 +1302,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
               Text(
                 'Read',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   color: isDark ? Colors.white24 : Colors.black26,
                 ),
               ),
@@ -1327,7 +1327,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
           Text(
             DateFormat('h:mm a').format(msg.timestamp),
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               color: isDark ? Colors.white24 : Colors.black26,
             ),
           ),

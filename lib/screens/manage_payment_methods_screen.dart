@@ -397,7 +397,7 @@ class _ManagePaymentMethodsScreenState
                         child: Text(
                           'PRIMARY',
                           style: TextStyle(
-                            fontSize: 9,
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
                             color: Theme.of(context).colorScheme.primary,
                             letterSpacing: 0.4,
@@ -421,7 +421,7 @@ class _ManagePaymentMethodsScreenState
                     child: Text(
                       (method.cardSubtype ?? 'credit').toUpperCase(),
                       style: TextStyle(
-                        fontSize: 9,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: isDark
                             ? const Color(0xFF60a5fa)

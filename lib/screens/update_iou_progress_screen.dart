@@ -308,9 +308,8 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
 
   Widget _buildRepaymentInfo(bool isDark) {
     if (_iou == null) return const SizedBox.shrink();
-    final NumberFormat currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final MoneyFormat currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final double remainingDue = _iou!.amount - _iou!.totalPaid;
 
@@ -608,9 +607,8 @@ class _UpdateIOUProgressScreenState extends State<UpdateIOUProgressScreen> {
   }
 
   Widget _buildProjectionCard(bool isDark) {
-    final NumberFormat currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final MoneyFormat currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
 
     return Container(

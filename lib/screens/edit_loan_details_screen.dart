@@ -542,7 +542,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
                       child: Text(
                         'Interest Rate',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: isDark
                               ? const Color(0xFF94a3b8)
@@ -621,7 +621,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
                       child: Text(
                         'Tenure',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: isDark
                               ? const Color(0xFF94a3b8)
@@ -704,7 +704,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
           Text(
             'Interest Type',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF94a3b8),
             ),
@@ -990,7 +990,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
                 const Text(
                   'ESTIMATED MONTHLY EMI',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF20a080),
                     letterSpacing: 0.5,
@@ -1000,7 +1000,7 @@ class _EditLoanDetailsScreenState extends State<EditLoanDetailsScreen> {
                 Text(
                   'Based on rate & tenure',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     color: isDark
                         ? const Color(0xFF94a3b8)
                         : const Color(0xFF64748b),

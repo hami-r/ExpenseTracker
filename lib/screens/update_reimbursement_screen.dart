@@ -637,10 +637,7 @@ class _UpdateReimbursementScreenState extends State<UpdateReimbursementScreen> {
     if (_reimbursement == null) return const SizedBox.shrink();
 
     final symbol = context.watch<ProfileProvider>().currencySymbol;
-    String format(double amount) => NumberFormat.currency(
-      symbol: symbol,
-      decimalDigits: amountToInput(amount).contains('.') ? 2 : 0,
-    ).format(amount);
+    String format(double amount) => MoneyFormat(symbol).format(amount);
     final remainingBalance =
         _reimbursement!.amount - _reimbursement!.totalReimbursed;
 

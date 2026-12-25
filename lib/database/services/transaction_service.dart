@@ -233,4 +233,98 @@ class TransactionService {
       whereArgs: [transactionId],
     );
   }
+
+  /// Copies an expense, with its split items, to now. Returns the new id.
+  Future<int> repeatExpense(int transactionId, {DateTime? now}) async {
+    final db = await _dbHelper.database;
+    final date = (now ?? DateTime.now()).toIso8601String();
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'transactions',
+        where: 'transaction_id = ?',
+        whereArgs: [transactionId],
+      );
+      final id = await txn.insert(
+        'transactions',
+        {...rows.single}
+          ..remove('transaction_id')
+          ..addAll({
+            'transaction_date': date,
+            'created_at': date,
+            'updated_at': date,
+          }),
+      );
+      final items = await txn.query(
+        'split_items',
+        where: 'transaction_id = ?',
+        whereArgs: [transactionId],
+        orderBy: 'split_item_id',
+      );
+      for (final item in items) {
+        await txn.insert(
+          'split_items',
+          {...item}
+            ..remove('split_item_id')
+            ..addAll({'transaction_id': id, 'created_at': date}),
+        );
+      }
+      return id;
+    });
+  }
+
+  /// Deletes an expense and returns what [restoreExpense] needs to undo it.
+  Future<DeletedExpense> removeExpense(int transactionId) async {
+    final db = await _dbHelper.database;
+    return db.transaction((txn) async {
+      final args = [transactionId];
+      final deleted = DeletedExpense(
+        [
+          // The expense comes before the rows that point to it.
+          ...await txn.query(
+            'transactions',
+            where: 'transaction_id = ?',
+            whereArgs: args,
+          ),
+          ...await txn.query(
+            'transactions',
+            where: 'parent_transaction_id = ?',
+            whereArgs: args,
+          ),
+        ],
+        await txn.query(
+          'split_items',
+          where:
+              'transaction_id = ? OR transaction_id IN (SELECT transaction_id '
+              'FROM transactions WHERE parent_transaction_id = ?)',
+          whereArgs: [transactionId, transactionId],
+        ),
+      );
+      await txn.delete(
+        'transactions',
+        where: 'transaction_id = ?',
+        whereArgs: args,
+      );
+      return deleted;
+    });
+  }
+
+  Future<void> restoreExpense(DeletedExpense deleted) async {
+    final db = await _dbHelper.database;
+    await db.transaction((txn) async {
+      for (final row in deleted._transactions) {
+        await txn.insert('transactions', row);
+      }
+      for (final row in deleted._splitItems) {
+        await txn.insert('split_items', row);
+      }
+    });
+  }
+}
+
+/// The rows of an expense that was just deleted.
+class DeletedExpense {
+  final List<Map<String, Object?>> _transactions;
+  final List<Map<String, Object?>> _splitItems;
+
+  const DeletedExpense(this._transactions, this._splitItems);
 }

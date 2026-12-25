@@ -608,7 +608,7 @@ class _ExportReportScreenState extends State<ExportReportScreen> {
           child: Text(
             label.toUpperCase(),
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               color: Theme.of(
                 context,

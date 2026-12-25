@@ -442,7 +442,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                         child: Text(
                                           'Interest Rate',
                                           style: TextStyle(
-                                            fontSize: 10,
+                                            fontSize: 11,
                                             fontWeight: FontWeight.bold,
                                             color: Color(0xFF94a3b8),
                                           ),
@@ -512,7 +512,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                         child: Text(
                                           'Tenure',
                                           style: TextStyle(
-                                            fontSize: 10,
+                                            fontSize: 11,
                                             fontWeight: FontWeight.bold,
                                             color: Color(0xFF94a3b8),
                                           ),
@@ -691,7 +691,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                             const Text(
                                               'First EMI Date',
                                               style: TextStyle(
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 color: Color(0xFF94a3b8),
                                               ),
                                             ),
@@ -850,7 +850,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                             const Text(
                                               'ESTIMATED MONTHLY EMI',
                                               style: TextStyle(
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 fontWeight: FontWeight.bold,
                                                 letterSpacing: 0.5,
                                                 color: Color(0xFF166534),
@@ -860,7 +860,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                             const Text(
                                               'Based on rate & tenure',
                                               style: TextStyle(
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 color: Color(0xFF64748b),
                                               ),
                                             ),
@@ -1037,7 +1037,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                             const Text(
                                               'Full payment due',
                                               style: TextStyle(
-                                                fontSize: 10,
+                                                fontSize: 11,
                                                 color: Color(0xFF94a3b8),
                                               ),
                                             ),
@@ -1127,7 +1127,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                           Text(
                                             'TOTAL YOU WILL REPAY',
                                             style: TextStyle(
-                                              fontSize: 10,
+                                              fontSize: 11,
                                               fontWeight: FontWeight.bold,
                                               letterSpacing: 0.5,
                                               color: Color(0xFF166534),
@@ -1137,7 +1137,7 @@ class _AddLoanScreenState extends State<AddLoanScreen> {
                                           Text(
                                             'Personal IOU (0% interest)',
                                             style: TextStyle(
-                                              fontSize: 10,
+                                              fontSize: 11,
                                               color: Color(0xFF64748b),
                                             ),
                                           ),

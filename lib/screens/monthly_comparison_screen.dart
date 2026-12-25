@@ -254,7 +254,7 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
                         Text(
                           'NET CHANGE',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
                             letterSpacing: 1.4,
                             color: isDark
@@ -387,7 +387,7 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
           Text(
             'LAST 6 MONTHS',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: isDark ? Colors.grey[500] : const Color(0xFF94a3b8),
@@ -465,7 +465,7 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
                                     _currencyFormat.format(m.amount),
                                     style: const TextStyle(
                                       color: Colors.white,
-                                      fontSize: 9,
+                                      fontSize: 11,
                                     ),
                                     maxLines: 1,
                                   ),
@@ -558,7 +558,7 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
           child: Text(
             'TOP CATEGORY CHANGES',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.4,
               color: Colors.grey[500],
@@ -652,7 +652,7 @@ class _MonthlyComparisonScreenState extends State<MonthlyComparisonScreen> {
                 child: Text(
                   isSaved ? 'Saved' : 'Over',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: isSaved
                         ? const Color(0xFF10b981)

@@ -7,6 +7,7 @@ import '../models/iou.dart';
 import '../models/iou_payment.dart';
 import 'edit_iou_details_screen.dart';
 import 'update_iou_progress_screen.dart';
+import '../utils/amount_format.dart';
 import '../widgets/delete_confirmation_dialog.dart';
 
 class IOUDetailScreen extends StatefulWidget {
@@ -495,7 +496,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
           Text(
             'REMAINING AMOUNT',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.5,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF94a3b8),
@@ -503,7 +504,9 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            '${context.read<ProfileProvider>().currencySymbol}${NumberFormat.currency(locale: 'en_IN', symbol: '').format(remainingAmount).replaceAll(RegExp(r'\.00$'), '')}',
+            MoneyFormat(
+              context.read<ProfileProvider>().currencySymbol,
+            ).format(remainingAmount),
             style: TextStyle(
               fontSize: 36,
               fontWeight: FontWeight.w900,
@@ -526,7 +529,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    'Repaid: ${NumberFormat.currency(locale: 'en_IN', symbol: context.read<ProfileProvider>().currencySymbol).format(_iou?.totalPaid ?? 0).replaceAll(RegExp(r'\.00$'), '')}',
+                    'Repaid: ${MoneyFormat(context.read<ProfileProvider>().currencySymbol).format(_iou?.totalPaid ?? 0)}',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -538,7 +541,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
                 ],
               ),
               Text(
-                'Total: ${NumberFormat.currency(locale: 'en_IN', symbol: context.read<ProfileProvider>().currencySymbol).format(totalPayable).replaceAll(RegExp(r'\.00$'), '')}',
+                'Total: ${MoneyFormat(context.read<ProfileProvider>().currencySymbol).format(totalPayable)}',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -576,7 +579,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
           Align(
             alignment: Alignment.centerLeft,
             child: Text(
-              'Total You Will Repay: ${NumberFormat.currency(locale: 'en_IN', symbol: context.read<ProfileProvider>().currencySymbol).format(totalPayable).replaceAll(RegExp(r'\.00$'), '')}',
+              'Total You Will Repay: ${MoneyFormat(context.read<ProfileProvider>().currencySymbol).format(totalPayable)}',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
@@ -682,7 +685,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
             label.toUpperCase(),
             textAlign: TextAlign.center,
             style: const TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               color: Color(0xFF94a3b8),
               letterSpacing: 0.5,
@@ -702,7 +705,7 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
           Text(
             subValue,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               color: isPrimary
                   ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.7)
                   : const Color(0xFF94a3b8),
@@ -743,9 +746,8 @@ class _IOUDetailScreenState extends State<IOUDetailScreen> {
 
   Widget _buildPaymentItem(IOUPayment payment, bool isDark) {
     final dateFormatter = DateFormat('dd MMM yyyy');
-    final currencyFormatter = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: context.read<ProfileProvider>().currencySymbol,
+    final currencyFormatter = MoneyFormat(
+      context.read<ProfileProvider>().currencySymbol,
     );
 
     return Container(

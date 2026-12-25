@@ -1134,7 +1134,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 10,
+                    fontSize: 11,
                     letterSpacing: 0,
                     fontWeight: FontWeight.w600,
                     color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
@@ -1340,7 +1340,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                                         .textTheme
                                         .labelSmall
                                         ?.copyWith(
-                                          fontSize: 10,
+                                          fontSize: 11,
                                           fontWeight: isSelected
                                               ? FontWeight.bold
                                               : FontWeight.w600,
@@ -2091,7 +2091,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                           (item['category'] as String).toUpperCase(),
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: FontWeight.bold,
                                 color: Theme.of(
                                   context,

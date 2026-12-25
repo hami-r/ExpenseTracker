@@ -388,7 +388,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
           Text(
             'MONTHS ALREADY PAID',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.5,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF64748b),
@@ -604,7 +604,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
           Text(
             'Applied directly to principal amount.',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF64748b),
             ),
           ),
@@ -670,7 +670,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
               Text(
                 '0%',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: isDark
                       ? const Color(0xFF94a3b8)
@@ -680,7 +680,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
               Text(
                 '50%',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: isDark
                       ? const Color(0xFF94a3b8)
@@ -690,7 +690,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
               Text(
                 '100%',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: isDark
                       ? const Color(0xFF94a3b8)
@@ -722,7 +722,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
           Text(
             'IMPACT SUMMARY',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.5,
               color: isDark ? const Color(0xFF94a3b8) : const Color(0xFF64748b),
@@ -771,7 +771,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
                       const Text(
                         'Based on new amount',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: Color(0xFF10b981),
                         ),
@@ -811,7 +811,7 @@ class _UpdateLoanScreenState extends State<UpdateLoanScreen> {
                   Text(
                     'From this extra payment',
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       color: isDark
                           ? const Color(0xFF94a3b8)
                           : const Color(0xFF64748b),

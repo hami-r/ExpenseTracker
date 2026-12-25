@@ -9,6 +9,7 @@ import '../models/loan_payment.dart';
 import 'update_loan_screen.dart';
 import 'loan_payment_history_screen.dart';
 import 'edit_loan_details_screen.dart';
+import '../utils/amount_format.dart';
 import '../widgets/delete_confirmation_dialog.dart';
 
 class LoanDetailScreen extends StatefulWidget {
@@ -451,7 +452,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
               Text(
                 _loan?.lenderName ?? '',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w500,
                   color: isDark
                       ? const Color(0xFF94a3b8)
@@ -487,10 +488,8 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
       0.0,
       double.infinity,
     );
-    final amountFormatter = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: context.read<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final amountFormatter = MoneyFormat(
+      context.read<ProfileProvider>().currencySymbol,
     );
     final compactAmountFormatter = NumberFormat.compactCurrency(
       locale: 'en_IN',
@@ -524,7 +523,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                 Text(
                   'REMAINING PAYBACK',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 1,
                     color: isDark
@@ -545,7 +544,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                 Text(
                   'Includes interest',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: isDark
                         ? const Color(0xFF94a3b8)
@@ -577,7 +576,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                       Text(
                         _loan?.status == 'active' ? 'Active' : 'Completed',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFFf97316),
                         ),
@@ -590,7 +589,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                   'Paid ${amountFormatter.format(totalPaid)} of ${amountFormatter.format(estimatedTotalPayable)} '
                   '(${(repaymentProgress * 100).clamp(0.0, 100.0).toStringAsFixed(0)}%)',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: isDark
                         ? const Color(0xFF94a3b8)
@@ -647,7 +646,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                     Text(
                       compactAmountFormatter.format(remainingToPayback),
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: isDark ? Colors.white : const Color(0xFF0f172a),
                       ),
@@ -655,7 +654,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                     Text(
                       'left',
                       style: TextStyle(
-                        fontSize: 8,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: isDark
                             ? const Color(0xFF94a3b8)
@@ -675,9 +674,8 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
   Widget _buildStatsGrid(bool isDark) {
     if (_loan == null) return const SizedBox.shrink();
 
-    final currencyFormatter = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: context.read<ProfileProvider>().currencySymbol,
+    final currencyFormatter = MoneyFormat(
+      context.read<ProfileProvider>().currencySymbol,
     );
 
     final stats = [
@@ -821,7 +819,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                   Text(
                     stat['label'] as String,
                     style: TextStyle(
-                      fontSize: 9,
+                      fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: isDark
                           ? const Color(0xFF94a3b8)
@@ -894,7 +892,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                   child: Text(
                     'VIEW ALL',
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 1,
                       color: Theme.of(context).colorScheme.primary,
@@ -911,9 +909,8 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
 
   Widget _buildPaymentItem(LoanPayment payment, bool isDark) {
     final dateFormatter = DateFormat('dd MMM yyyy');
-    final currencyFormatter = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: context.read<ProfileProvider>().currencySymbol,
+    final currencyFormatter = MoneyFormat(
+      context.read<ProfileProvider>().currencySymbol,
     );
     return Container(
       padding: const EdgeInsets.all(16),
@@ -963,7 +960,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                       ? payment.notes!
                       : 'Payment',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: isDark
                         ? const Color(0xFF94a3b8)
@@ -998,7 +995,7 @@ class _LoanDetailScreenState extends State<LoanDetailScreen> {
                 child: Text(
                   'Paid',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF10b981),
                   ),

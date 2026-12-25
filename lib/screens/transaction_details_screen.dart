@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'edit_expense_screen.dart';
+import '../utils/amount_format.dart';
 import '../../database/services/transaction_service.dart';
 import '../../database/services/payment_method_service.dart';
 import 'package:intl/intl.dart';
@@ -168,27 +169,28 @@ class _TransactionDetailsScreenState extends State<TransactionDetailsScreen> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    (widget.transaction['amount'] is double
-                                            ? (widget.transaction['amount']
-                                                      as double)
-                                                  .toStringAsFixed(0)
-                                            : widget.transaction['amount']
-                                                      ?.toString() ??
-                                                  '0')
-                                        .replaceAllMapped(
-                                          RegExp(
-                                            r'(\d{1,3})(?=(\d{3})+(?!\d))',
-                                          ),
-                                          (Match m) => '${m[1]},',
+                                  Flexible(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        MoneyFormat(
+                                          context
+                                              .read<ProfileProvider>()
+                                              .currencySymbol,
+                                        ).digits(
+                                          (widget.transaction['amount']
+                                                  as num?) ??
+                                              0,
                                         ),
-                                    style: TextStyle(
-                                      fontSize: 48,
-                                      fontWeight: FontWeight.w900,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.onSurface,
-                                      height: 1,
+                                        style: TextStyle(
+                                          fontSize: 48,
+                                          fontWeight: FontWeight.w900,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.onSurface,
+                                          height: 1,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -588,7 +590,7 @@ class _TransactionDetailsScreenState extends State<TransactionDetailsScreen> {
           Text(
             label.toUpperCase(),
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               color: Theme.of(
                 context,
@@ -626,7 +628,7 @@ class _TransactionDetailsScreenState extends State<TransactionDetailsScreen> {
                       Text(
                         subtitle,
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: Theme.of(
                             context,
@@ -687,7 +689,7 @@ class _TransactionDetailsScreenState extends State<TransactionDetailsScreen> {
               Text(
                 label.toUpperCase(),
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.bold,
                   color: Theme.of(
                     context,

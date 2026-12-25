@@ -627,7 +627,7 @@ class _EditExpenseScreenState extends State<EditExpenseScreen> {
                                         .textTheme
                                         .labelSmall
                                         ?.copyWith(
-                                          fontSize: 10,
+                                          fontSize: 11,
                                           fontWeight: isSelected
                                               ? FontWeight.bold
                                               : FontWeight.w600,

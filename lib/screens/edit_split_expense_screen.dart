@@ -808,7 +808,7 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
                 Text(
                   (item['categoryName'] as String? ?? 'CATEGORY').toUpperCase(),
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: Theme.of(
                       context,
@@ -1107,7 +1107,7 @@ class _EditSplitExpenseScreenState extends State<EditSplitExpenseScreen> {
                       Text(
                         label,
                         style: const TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFF94a3b8),
                           letterSpacing: 0.5,

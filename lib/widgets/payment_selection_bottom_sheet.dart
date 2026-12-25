@@ -262,7 +262,7 @@ class _PaymentSelectionBottomSheetState
                               child: Text(
                                 'PRIMARY',
                                 style: TextStyle(
-                                  fontSize: 9,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                   color: primaryColor,
                                   letterSpacing: 0.4,
@@ -306,7 +306,7 @@ class _PaymentSelectionBottomSheetState
                       Text(
                         'SELECTED',
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                           letterSpacing: 1,
                           color: primaryColor,

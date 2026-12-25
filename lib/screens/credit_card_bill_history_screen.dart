@@ -5,6 +5,7 @@ import '../database/services/credit_card_bill_service.dart';
 import '../database/services/payment_method_service.dart';
 import '../database/services/user_service.dart';
 import '../models/payment_method.dart';
+import '../utils/amount_format.dart';
 import '../providers/profile_provider.dart';
 
 class CreditCardBillHistoryScreen extends StatefulWidget {
@@ -556,11 +557,7 @@ class _CreditCardBillHistoryScreenState
               final rowAmount = (row['amount'] as num?)?.toDouble();
               final amountText = rowAmount == null
                   ? '--'
-                  : NumberFormat.currency(
-                      locale: 'en_IN',
-                      symbol: currencySymbol,
-                      decimalDigits: 2,
-                    ).format(rowAmount);
+                  : MoneyFormat(currencySymbol).format(rowAmount);
               final paidMethod =
                   (row['paid_payment_method_name'] as String?) ??
                   (row['payment_method_name'] as String?) ??

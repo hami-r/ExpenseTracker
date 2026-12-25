@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../providers/profile_provider.dart';
 import 'edit_lent_details_screen.dart';
 import 'update_receivable_screen.dart';
+import '../utils/amount_format.dart';
 import '../widgets/delete_confirmation_dialog.dart';
 
 class ReceivableDetailScreen extends StatefulWidget {
@@ -406,9 +407,8 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
   Widget _buildMainCard(bool isDark) {
     if (_receivable == null) return const SizedBox.shrink();
 
-    final NumberFormat currencyFormat = NumberFormat.currency(
-      symbol: context.watch<ProfileProvider>().currencySymbol,
-      decimalDigits: 0,
+    final MoneyFormat currencyFormat = MoneyFormat(
+      context.watch<ProfileProvider>().currencySymbol,
     );
     final remainingBalance =
         _receivable!.principalAmount - _receivable!.totalReceived;
@@ -474,7 +474,7 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
           Text(
             'REMAINING BALANCE',
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1,
               color: isDark ? const Color(0xFF64748b) : const Color(0xFF94a3b8),
@@ -564,7 +564,7 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
                 child: Text(
                   '${(progress * 100).toStringAsFixed(1)}% Repaid',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: isDark
                         ? const Color(0xFF34d399)
@@ -754,9 +754,8 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
           )
         else
           ..._payments.map((payment) {
-            final NumberFormat currencyFormat = NumberFormat.currency(
-              symbol: context.watch<ProfileProvider>().currencySymbol,
-              decimalDigits: 0,
+            final MoneyFormat currencyFormat = MoneyFormat(
+              context.watch<ProfileProvider>().currencySymbol,
             );
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -821,7 +820,7 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
                     Text(
                       dateMonth,
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: isDark
                             ? const Color(0xFF94a3b8)
@@ -882,7 +881,7 @@ class _ReceivableDetailScreenState extends State<ReceivableDetailScreen> {
               Text(
                 'Received',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 11,
                   color: isDark
                       ? const Color(0xFF94a3b8)
                       : const Color(0xFF94a3b8),
