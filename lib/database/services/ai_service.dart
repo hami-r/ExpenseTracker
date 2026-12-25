@@ -16,6 +16,7 @@ import '../../utils/receipt_split.dart';
 import '../../models/ai_history.dart';
 import '../../models/category.dart';
 import '../../models/payment_method.dart';
+import '../../models/therapist_reply.dart';
 
 /// A problem with a message that can be shown as it is.
 class AiException implements Exception {
@@ -28,13 +29,14 @@ class AiException implements Exception {
 }
 
 class AIService {
-  // Entries need a quick answer. The therapist needs a well-thought-out one.
   static const _entryModel = 'gemini-3.5-flash-lite';
-  static const _chatModel = 'gemini-4-hydrogen';
+
+  // Tried in order. The larger model often keeps people waiting.
+  static const _chatModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
   static final _entryClient = GeminiRequestClient();
   static final _chatClient = GeminiRequestClient(thinkingLevel: 'LOW');
   static const _entryTimeout = Duration(seconds: 30);
-  static const _chatTimeout = Duration(seconds: 90);
+  static const _chatTimeout = Duration(seconds: 20);
 
   final CategoryService _categoryService;
   final PaymentMethodService _paymentMethodService;
@@ -547,7 +549,28 @@ Respond ONLY with a valid JSON object:
   /// [history] — conversation so far as [{role: 'user'|'model', text: '...'}]
   /// [userMessage] — the new user message to send
   /// [financialContext] — pre-built summary of the user's current finances
-  Future<String> chatWithContext({
+  Future<GenerateContentResponse> _chat(
+    String apiKey,
+    Content systemInstruction,
+    List<Content> contents,
+  ) async {
+    for (final name in _chatModels) {
+      try {
+        return await GenerativeModel(
+          model: name,
+          httpClient: _chatClient,
+          apiKey: apiKey,
+          systemInstruction: systemInstruction,
+        ).generateContent(contents).timeout(_chatTimeout);
+      } catch (e) {
+        // Another model cannot help with a wrong key.
+        if (e is InvalidApiKey || name == _chatModels.last) rethrow;
+      }
+    }
+    throw StateError('No chat model');
+  }
+
+  Future<TherapistReply> chatWithContext({
     required List<Map<String, String>> history,
     required String userMessage,
     required String financialContext,
@@ -576,28 +599,25 @@ Guidelines:
 - Use emoji sparingly to keep it friendly.
 - Format amounts naturally (e.g. ₹5,000 not 5000.0).
 - Today's date: ${DateTime.now().toString().split(' ')[0]}.
+${TherapistReply.instructions}
 ''');
-
-    final model = GenerativeModel(
-      model: _chatModel,
-      httpClient: _chatClient,
-      apiKey: apiKey,
-      systemInstruction: systemInstruction,
-    );
 
     final geminiHistory = history.map((msg) {
       final role = msg['role'] == 'user' ? 'user' : 'model';
       return Content(role, [TextPart(msg['text'] ?? '')]);
     }).toList();
 
-    final chat = model.startChat(history: geminiHistory);
-
     try {
-      final response = await chat
-          .sendMessage(Content.text(userMessage))
-          .timeout(_chatTimeout);
-      final reply =
-          response.text ?? 'I could not generate a response. Please try again.';
+      final response = await _chat(apiKey, systemInstruction, [
+        // A chat must open with the user, but the therapist greets first.
+        if (geminiHistory.isNotEmpty && geminiHistory.first.role != 'user')
+          Content.text('Hello'),
+        ...geminiHistory,
+        Content.text(userMessage),
+      ]);
+      final reply = TherapistReply.parse(
+        response.text ?? 'I could not generate a response. Please try again.',
+      );
 
       // Save to history
       await _historyService.saveEntry(
@@ -608,7 +628,7 @@ Guidelines:
           title: userMessage.length > 40
               ? '${userMessage.substring(0, 37)}...'
               : userMessage,
-          payload: jsonEncode({'question': userMessage, 'answer': reply}),
+          payload: jsonEncode({'question': userMessage, 'answer': reply.text}),
           timestamp: DateTime.now(),
         ),
       );
@@ -619,7 +639,7 @@ Guidelines:
     }
   }
 
-  Future<String> chatWithScopedContext({
+  Future<TherapistReply> chatWithScopedContext({
     required String scopedContext,
     required String userMessage,
     required int userId,
@@ -646,21 +666,16 @@ Guidelines:
 - Keep responses concise (2-4 sentences for simple questions).
 - Format amounts naturally (e.g. ₹5,000 not 5000.0).
 - Today's date: ${DateTime.now().toString().split(' ')[0]}.
+${TherapistReply.instructions}
 ''');
 
-    final model = GenerativeModel(
-      model: _chatModel,
-      httpClient: _chatClient,
-      apiKey: apiKey,
-      systemInstruction: systemInstruction,
-    );
-
     try {
-      final response = await model
-          .generateContent([Content.text(userMessage)])
-          .timeout(_chatTimeout);
-      final reply =
-          response.text ?? 'I could not generate a response. Please try again.';
+      final response = await _chat(apiKey, systemInstruction, [
+        Content.text(userMessage),
+      ]);
+      final reply = TherapistReply.parse(
+        response.text ?? 'I could not generate a response. Please try again.',
+      );
 
       await _historyService.saveEntry(
         AIHistory(
@@ -673,7 +688,7 @@ Guidelines:
           payload: jsonEncode({
             'question': userMessage,
             'scoped_context': scopedContext,
-            'answer': reply,
+            'answer': reply.text,
           }),
           timestamp: DateTime.now(),
         ),

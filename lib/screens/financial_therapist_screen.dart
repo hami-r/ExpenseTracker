@@ -19,6 +19,7 @@ import '../database/services/user_service.dart';
 import '../database/database_helper.dart';
 import '../database/services/budget_service.dart';
 import '../models/therapist_scoped_preview.dart';
+import '../models/therapist_reply.dart';
 import '../models/iou.dart';
 import '../models/loan.dart';
 import '../models/receivable.dart';
@@ -27,6 +28,8 @@ import '../providers/profile_provider.dart';
 import '../providers/chat_provider.dart';
 import '../models/chat_message.dart';
 import '../services/financial_therapist_scope_service.dart';
+import '../services/speech_input.dart';
+import '../services/speech_language.dart';
 import '../widgets/custom_date_picker.dart';
 
 // ─── Screen ──────────────────────────────────────────────────────────────────
@@ -59,8 +62,11 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
   late DateTime _quickActionFromDate;
   late DateTime _quickActionToDate;
 
-  // Quick reply suggestions
-  final List<String> _suggestions = [];
+  late final _speech = SpeechInput(
+    text: _inputController,
+    onError: _onSpeechError,
+  );
+  SpeechLanguage _language = SpeechLanguage.english;
 
   late final List<_TherapistQuickAction> _quickActions = [
     _TherapistQuickAction(
@@ -107,6 +113,10 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
     )..repeat();
 
     _aiService = AIService(_categoryService, PaymentMethodService());
+    _speech.init();
+    SpeechLanguage.load().then((language) {
+      if (mounted) setState(() => _language = language);
+    });
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final allowed = await ensureAiConsent(context);
@@ -129,6 +139,7 @@ class _FinancialTherapistScreenState extends State<FinancialTherapistScreen>
 
   @override
   void dispose() {
+    _speech.dispose();
     _animationController.dispose();
     _inputController.dispose();
     _scrollController.dispose();
@@ -261,12 +272,8 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
         profileId: profileId,
       );
 
-      setState(() {
-        _suggestions
-          ..clear()
-          ..addAll(dynamicSuggestions);
-        _isLoading = false;
-      });
+      chatProvider.setSuggestions(dynamicSuggestions);
+      setState(() => _isLoading = false);
 
       // Proactive greeting — send an initial message from the AI
       await _sendInitialGreeting();
@@ -293,7 +300,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
         userId: chatProvider.userId!,
         profileId: chatProvider.profileId!,
       );
-      if (mounted) _addAIMessage(reply);
+      if (mounted) _addReply(reply, keep: chatProvider.suggestions);
     } catch (_) {
       if (mounted) {
         _addAIMessage(
@@ -303,6 +310,19 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
     } finally {
       if (mounted) setState(() => _isTyping = false);
     }
+  }
+
+  /// Shows the answer and the questions that go with it. [keep] are earlier
+  /// suggestions worth showing after the new ones.
+  void _addReply(TherapistReply reply, {List<String> keep = const []}) {
+    if (reply.questions.isNotEmpty) {
+      context.read<ChatProvider>().setSuggestions([
+        ...reply.questions,
+        // The ones about sharing open a preview, which the AI cannot offer.
+        ...keep.where((s) => s.startsWith('Share')),
+      ]);
+    }
+    _addAIMessage(reply.text);
   }
 
   void _addAIMessage(String text) {
@@ -354,11 +374,44 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
     );
   }
 
+  void _onSpeechError(int? code, String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleListening() async {
+    if (_speech.isActive) {
+      await _speech.stop();
+      return;
+    }
+    // The therapist already needs Google, so its more accurate speech is fine.
+    await _speech.start(
+      locale:
+          _language.tag ??
+          Localizations.maybeLocaleOf(context)?.toLanguageTag(),
+      offline: false,
+    );
+  }
+
+  /// Sends what is typed, or finishes listening and sends what was said.
+  Future<void> _sendInput() async {
+    if (_isTyping) return;
+    await _speech.finish();
+    if (mounted) await _sendMessage(_inputController.text);
+  }
+
   Future<void> _sendMessage(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _isTyping) return;
 
     final chatProvider = context.read<ChatProvider>();
+    if (chatProvider.userId == null) return;
+    await _speech.cancel();
+    if (!mounted) return;
+    // The question is sent separately, so leave it out of the history.
+    final history = List.of(chatProvider.geminiHistory);
     _inputController.clear();
     _addMessage(ChatMessage(role: MessageRole.user, text: trimmed));
 
@@ -369,18 +422,20 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
       if (handled) return;
 
       final reply = await _aiService.chatWithContext(
-        history: chatProvider.geminiHistory,
+        history: history,
         userMessage: trimmed,
         financialContext: chatProvider.financialContext,
         userId: chatProvider.userId!,
         profileId: chatProvider.profileId!,
       );
-      if (mounted) _addAIMessage(reply);
+      if (mounted) _addReply(reply);
     } catch (e) {
       debugPrint('Error sending message: $e');
       if (mounted) {
         _addAIMessage(
-          "I'm sorry, I'm having trouble thinking right now. Could you repeat that? 🧐",
+          e is AiException
+              ? e.message
+              : "I'm sorry, I'm having trouble thinking right now. Could you repeat that? 🧐",
         );
       }
     } finally {
@@ -907,9 +962,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
       userId: chatProvider.userId!,
       profileId: chatProvider.profileId!,
     );
-    if (mounted) {
-      _addAIMessage(reply);
-    }
+    if (mounted) _addReply(reply);
   }
 
   String _normalizeScopedQuestion(String? value, String fallback) {
@@ -1396,35 +1449,30 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
   Widget _buildSuggestions(Color primary, bool isDark) {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: _suggestions.map((s) {
-            return GestureDetector(
-              onTap: () => _sendMessage(s),
-              child: Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: primary.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  s,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? primary : primary.withValues(alpha: 0.85),
-                  ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: context.watch<ChatProvider>().suggestions.map((s) {
+          return GestureDetector(
+            onTap: () => _sendMessage(s),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: primary.withValues(alpha: 0.3)),
+              ),
+              child: Text(
+                s,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? primary : primary.withValues(alpha: 0.85),
                 ),
               ),
-            );
-          }).toList(),
-        ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }
@@ -1616,7 +1664,7 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
                       color: isDark ? Colors.white : Colors.black87,
                     ),
                     decoration: InputDecoration(
-                      hintText: 'Ask your financial therapist...',
+                      hintText: 'Ask or tap the mic...',
                       hintStyle: TextStyle(
                         color: isDark ? Colors.white30 : Colors.black38,
                         fontSize: 15,
@@ -1624,14 +1672,17 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
                       border: InputBorder.none,
                       contentPadding: const EdgeInsets.symmetric(vertical: 8),
                     ),
-                    onSubmitted: _sendMessage,
+                    onSubmitted: (_) => _sendInput(),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              ListenableBuilder(
+                listenable: _speech,
+                builder: (context, _) => _buildVoiceButtons(isDark, primary),
+              ),
               // Send button
               GestureDetector(
-                onTap: () => _sendMessage(_inputController.text),
+                onTap: _sendInput,
                 child: Container(
                   width: 48,
                   height: 48,
@@ -1657,6 +1708,63 @@ ${(recentTx as dynamic).map((t) => '  - ${t.note ?? 'Expense'}: $currencySymbol$
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildVoiceButtons(bool isDark, Color primary) {
+    if (!_speech.available) return const SizedBox(width: 10);
+    final listening = _speech.isActive;
+    final color = isDark ? Colors.white70 : const Color(0xFF334155);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Tapping switches the language that the mic listens for.
+        Tooltip(
+          message: 'Speech language: ${_language.label}',
+          child: InkWell(
+            onTap: listening
+                ? null
+                : () {
+                    final all = SpeechLanguage.values;
+                    setState(
+                      () => _language = all[(_language.index + 1) % all.length],
+                    );
+                    _language.save();
+                  },
+            borderRadius: BorderRadius.circular(18),
+            child: SizedBox(
+              width: 40,
+              height: 46,
+              child: Center(
+                child: Text(
+                  _language.short,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: listening ? color.withValues(alpha: 0.4) : color,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: listening ? 'Stop listening' : 'Speak',
+          onPressed: _isTyping || _isLoading ? null : _toggleListening,
+          style: listening
+              ? IconButton.styleFrom(
+                  backgroundColor: Colors.redAccent.withValues(
+                    alpha: 0.15 + 0.35 * _speech.level,
+                  ),
+                )
+              : null,
+          icon: Icon(
+            listening ? Icons.stop_rounded : Icons.mic_rounded,
+            color: listening ? Colors.redAccent : primary,
+          ),
+        ),
+        const SizedBox(width: 4),
+      ],
     );
   }
 

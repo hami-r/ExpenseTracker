@@ -1,11 +1,11 @@
 import 'dart:ui';
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../services/entry_engine.dart';
+import '../services/speech_input.dart';
 import '../services/speech_language.dart';
 import '../widgets/ai_consent_dialog.dart';
 import '../widgets/entry_engine_picker.dart';
@@ -16,7 +16,6 @@ import '../database/services/user_service.dart';
 import '../providers/profile_provider.dart';
 import 'package:provider/provider.dart';
 import 'add_expense_screen.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 class NaturalLanguageEntryScreen extends StatefulWidget {
   const NaturalLanguageEntryScreen({super.key});
@@ -28,27 +27,14 @@ class NaturalLanguageEntryScreen extends StatefulWidget {
 
 class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     with SingleTickerProviderStateMixin {
-  static const MethodChannel _speechControlChannel = MethodChannel(
-    'expense_tracker_ai/speech_control',
-  );
-  static const EventChannel _speechEventsChannel = EventChannel(
-    'expense_tracker_ai/speech_events',
-  );
-
   final TextEditingController _inputController = TextEditingController();
-  bool _isListening = false;
-  bool _isStartingListening = false;
-  bool _isStoppingListening = false;
+  late final _speech = SpeechInput(
+    text: _inputController,
+    onError: _onSpeechError,
+  );
   bool _isProcessing = false;
   EntryEngine _engine = EntryEngine.offline;
   SpeechLanguage _language = SpeechLanguage.english;
-  bool _speechEnabled = false;
-  int? _activeSpeechSessionId;
-  String _committedTranscript = '';
-  String _sessionTranscript = '';
-  String? _speechStatusMessage;
-  double _audioLevel = 0;
-  StreamSubscription<dynamic>? _speechEventsSubscription;
   late final AnimationController _micPulseController;
   final _aiService = AIService(CategoryService(), PaymentMethodService());
   final _userService = UserService();
@@ -66,7 +52,9 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
-    _initSpeech();
+    _speech
+      ..addListener(_onSpeechChanged)
+      ..init();
     EntryEngine.load().then((engine) {
       if (mounted) setState(() => _engine = engine);
     });
@@ -75,8 +63,13 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     });
   }
 
-  bool get _isActivelyListening =>
-      _isStartingListening || _isListening || _isStoppingListening;
+  bool get _isActivelyListening => _speech.isActive;
+
+  void _onSpeechChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _syncMicAnimation();
+  }
 
   void _syncMicAnimation() {
     if (_isActivelyListening) {
@@ -92,188 +85,36 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     _micPulseController.value = 0;
   }
 
-  Future<void> _initSpeech() async {
-    if (!Platform.isAndroid) {
-      if (mounted) {
-        setState(() => _speechEnabled = false);
-      }
-      return;
-    }
-
-    _speechEventsSubscription?.cancel();
-    _speechEventsSubscription = _speechEventsChannel
-        .receiveBroadcastStream()
-        .listen(
-          _handleSpeechEvent,
-          onError: (error) {
-            debugPrint('Native speech stream error: $error');
-            if (mounted) {
-              setState(() {
-                _isListening = false;
-                _isStartingListening = false;
-                _isStoppingListening = false;
-                _activeSpeechSessionId = null;
-              });
-            }
-          },
-        );
-
-    try {
-      final available =
-          await _speechControlChannel.invokeMethod<bool>('isAvailable') ??
-          false;
-      if (mounted) {
-        setState(() => _speechEnabled = available);
-      }
-    } catch (e) {
-      debugPrint('Native speech init failed: $e');
-      if (mounted) {
-        setState(() => _speechEnabled = false);
-      }
-    }
-  }
-
-  Future<bool> _ensureMicrophonePermission() async {
-    final status = await Permission.microphone.status;
-    if (status.isGranted) {
-      return true;
-    }
-
-    final requested = await Permission.microphone.request();
-    if (requested.isGranted) {
-      return true;
-    }
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Microphone permission is required')),
-      );
-    }
-    return false;
-  }
-
-  void _handleSpeechEvent(dynamic event) {
-    if (event is! Map) return;
-    final data = Map<String, dynamic>.from(event);
-    final type = data['type']?.toString();
-    if (type == null) return;
-
-    final eventSessionId = data['sessionId'] is num
-        ? (data['sessionId'] as num).toInt()
-        : int.tryParse(data['sessionId']?.toString() ?? '');
-    if (_activeSpeechSessionId != null &&
-        eventSessionId != null &&
-        eventSessionId != _activeSpeechSessionId) {
-      return;
-    }
-
-    switch (type) {
-      case 'status':
-        final status = data['status']?.toString() ?? '';
-        if (mounted) {
-          setState(() {
-            switch (status) {
-              case 'ready':
-              case 'listening':
-                _isStartingListening = false;
-                _isStoppingListening = false;
-                _isListening = true;
-                _speechStatusMessage =
-                    'Listening... keep speaking, tap again to stop';
-                break;
-              case 'processing':
-                _isStartingListening = false;
-                _isListening = false;
-                _isStoppingListening = true;
-                _audioLevel = 0;
-                _speechStatusMessage = 'Finishing voice input...';
-                break;
-              case 'done':
-              case 'notListening':
-                _isStartingListening = false;
-                _isListening = false;
-                _isStoppingListening = false;
-                _audioLevel = 0;
-                _commitSessionTranscript();
-                _activeSpeechSessionId = null;
-                _speechStatusMessage = null;
-                break;
-            }
-          });
-        }
-        _syncMicAnimation();
-        break;
-      case 'result':
-        final recognized = (data['text']?.toString() ?? '').trim();
-        if (recognized.isEmpty || !mounted) return;
-        setState(() {
-          _sessionTranscript = recognized;
-          _updateInputFromTranscripts();
-          if (data['final'] == true) {
-            _commitSessionTranscript();
-          }
-        });
-        break;
-      case 'rms':
-        final nextLevel = ((data['value'] as num?)?.toDouble() ?? 0).clamp(
-          0.0,
-          1.0,
-        );
-        if (!mounted || !_isActivelyListening) return;
-        setState(() {
-          _audioLevel = (_audioLevel * 0.65) + (nextLevel * 0.35);
-        });
-        break;
-      case 'error':
-        final code = data['code'] is num ? (data['code'] as num).toInt() : null;
-        final message = data['message']?.toString() ?? 'Speech error';
-        debugPrint(
-          'Native speech error${code != null ? " ($code)" : ""}: $message',
-        );
-        if (mounted) {
-          setState(() {
-            _commitSessionTranscript();
-            _isStartingListening = false;
-            _isListening = false;
-            _isStoppingListening = false;
-            _audioLevel = 0;
-            _activeSpeechSessionId = null;
-            _speechStatusMessage = null;
-          });
-        }
-        _syncMicAnimation();
-        if (mounted) {
-          // 12 and 13 mean the language is not on the phone.
-          final notOnPhone =
-              _engine == EntryEngine.offline && (code == 12 || code == 13);
-          // Not every phone offers Malayalam to download, but Google has it.
-          final useGoogle = notOnPhone && _language == SpeechLanguage.malayalam;
-          final canDownload = notOnPhone && !useGoogle;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                useGoogle
-                    ? 'Malayalam speech is not on this phone. Google AI can '
-                          'understand it.'
-                    : message,
-              ),
-              duration: Duration(seconds: notOnPhone ? 10 : 4),
-              action: useGoogle
-                  ? SnackBarAction(
-                      label: 'Use Google AI',
-                      onPressed: () => _setEngine(EntryEngine.google),
-                    )
-                  : canDownload
-                  ? SnackBarAction(
-                      label: 'Download',
-                      onPressed: _downloadOfflineSpeech,
-                    )
-                  : null,
-            ),
-          );
-        }
-        break;
-    }
+  void _onSpeechError(int? code, String message) {
+    if (!mounted) return;
+    // 12 and 13 mean the language is not on the phone.
+    final notOnPhone =
+        _engine == EntryEngine.offline && (code == 12 || code == 13);
+    // Not every phone offers Malayalam to download, but Google has it.
+    final useGoogle = notOnPhone && _language == SpeechLanguage.malayalam;
+    final canDownload = notOnPhone && !useGoogle;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          useGoogle
+              ? 'Malayalam speech is not on this phone. Google AI can '
+                    'understand it.'
+              : message,
+        ),
+        duration: Duration(seconds: notOnPhone ? 10 : 4),
+        action: useGoogle
+            ? SnackBarAction(
+                label: 'Use Google AI',
+                onPressed: () => _setEngine(EntryEngine.google),
+              )
+            : canDownload
+            ? SnackBarAction(
+                label: 'Download',
+                onPressed: _downloadOfflineSpeech,
+              )
+            : null,
+      ),
+    );
   }
 
   void _setEngine(EntryEngine engine) {
@@ -283,16 +124,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
   }
 
   Future<void> _downloadOfflineSpeech() async {
-    var started = false;
-    try {
-      started =
-          await _speechControlChannel.invokeMethod<bool>(
-            'downloadOfflineSpeech',
-          ) ??
-          false;
-    } catch (e) {
-      debugPrint('Could not start the speech download: $e');
-    }
+    final started = await _speech.downloadOfflineLanguage();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -306,180 +138,31 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
     );
   }
 
-  String _joinTranscript(String committed, String currentSession) {
-    final left = committed.trim();
-    final right = currentSession.trim();
-    if (left.isEmpty) return right;
-    if (right.isEmpty) return left;
-    return '$left $right';
-  }
-
-  void _syncCommittedFromInput() {
-    _committedTranscript = _inputController.text.trim();
-  }
-
-  void _updateInputFromTranscripts() {
-    final combined = _joinTranscript(_committedTranscript, _sessionTranscript);
-    if (_inputController.text == combined) return;
-    _inputController.value = TextEditingValue(
-      text: combined,
-      selection: TextSelection.collapsed(offset: combined.length),
-      composing: TextRange.empty,
-    );
-  }
-
-  void _commitSessionTranscript() {
-    final chunk = _sessionTranscript.trim();
-    if (chunk.isEmpty) return;
-
-    final normalizedChunk = normalizeSpeech(chunk);
-    if (normalizedChunk.isEmpty) {
-      _sessionTranscript = '';
-      _updateInputFromTranscripts();
-      return;
-    }
-
-    final normalizedCommitted = normalizeSpeech(_committedTranscript);
-
-    if (_committedTranscript.isEmpty) {
-      _committedTranscript = chunk;
-    } else if (!normalizedCommitted.endsWith(normalizedChunk)) {
-      _committedTranscript = '$_committedTranscript $chunk'.trim();
-    }
-
-    _sessionTranscript = '';
-    _updateInputFromTranscripts();
-  }
-
-  Future<void> _startListening() async {
-    if (!_speechEnabled ||
-        _isStartingListening ||
-        _isListening ||
-        _isStoppingListening) {
-      return;
-    }
-    if (!await _ensureMicrophonePermission()) return;
-    if (!mounted) return;
-    final locale =
-        _language.tag ?? Localizations.maybeLocaleOf(context)?.toLanguageTag();
-    if (mounted) {
-      setState(() {
-        _isStartingListening = true;
-        _speechStatusMessage = 'Preparing microphone...';
-      });
-    }
-    _syncCommittedFromInput();
-    _sessionTranscript = '';
-    _syncMicAnimation();
-    try {
-      final sessionRaw = await _speechControlChannel.invokeMethod<dynamic>(
-        'startListening',
-        {'locale': ?locale, 'offline': _engine == EntryEngine.offline},
-      );
-      final sessionId = sessionRaw is int
-          ? sessionRaw
-          : sessionRaw is num
-          ? sessionRaw.toInt()
-          : null;
-      if (mounted) {
-        setState(() {
-          _activeSpeechSessionId = sessionId;
-        });
-      }
-    } catch (e) {
-      debugPrint('Error starting native speech recognition: $e');
-      if (mounted) {
-        setState(() {
-          _isStartingListening = false;
-          _isListening = false;
-          _isStoppingListening = false;
-          _audioLevel = 0;
-          _activeSpeechSessionId = null;
-          _speechStatusMessage = null;
-        });
-      }
-      _syncMicAnimation();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              e is PlatformException && e.code == 'NOT_AVAILABLE'
-                  ? e.message ?? 'Unable to start voice recognition'
-                  : 'Unable to start voice recognition',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted && !_isListening && _activeSpeechSessionId == null) {
-        setState(() {
-          _isStartingListening = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _stopListening() async {
-    if (!_isActivelyListening || _isStoppingListening) return;
-    if (mounted) {
-      setState(() {
-        _isStartingListening = false;
-        _isListening = false;
-        _isStoppingListening = true;
-        _audioLevel = 0;
-        _speechStatusMessage = 'Finishing voice input...';
-      });
-    }
-    // The words so far are committed when the final result arrives. Doing it
-    // here as well would add the sentence twice.
-    try {
-      await _speechControlChannel.invokeMethod('stopListening');
-    } catch (e) {
-      debugPrint('Error stopping native speech recognition: $e');
-      if (mounted) {
-        setState(() {
-          _isStoppingListening = false;
-          _speechStatusMessage = null;
-        });
-      }
-      _syncMicAnimation();
-    }
-  }
-
   Future<void> _toggleListening() async {
     if (_isProcessing) return;
     await HapticFeedback.lightImpact();
     await SystemSound.play(SystemSoundType.click);
     if (_isActivelyListening) {
-      await _stopListening();
+      await _speech.stop();
       return;
     }
-    await _startListening();
+    if (!mounted) return;
+    await _speech.start(
+      locale:
+          _language.tag ??
+          Localizations.maybeLocaleOf(context)?.toLanguageTag(),
+      offline: _engine == EntryEngine.offline,
+    );
   }
 
   Future<void> _clearInput() async {
-    if (_isActivelyListening) {
-      try {
-        await _speechControlChannel.invokeMethod('cancelListening');
-      } catch (e) {
-        debugPrint('Error cancelling native speech recognition: $e');
-      }
-    }
-
+    await _speech.cancel();
     if (!mounted) return;
     setState(() {
       _inputController.clear();
-      _isListening = false;
-      _isStartingListening = false;
-      _isStoppingListening = false;
-      _activeSpeechSessionId = null;
-      _committedTranscript = '';
-      _sessionTranscript = '';
-      _audioLevel = 0;
       _interpretedAmount = null;
       _interpretedCategory = null;
       _interpretedMethod = null;
-      _speechStatusMessage = null;
     });
   }
 
@@ -556,10 +239,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
 
   @override
   void dispose() {
-    _speechEventsSubscription?.cancel();
-    if (Platform.isAndroid) {
-      _speechControlChannel.invokeMethod('destroy');
-    }
+    _speech.dispose();
     _micPulseController.dispose();
     _inputController.dispose();
     super.dispose();
@@ -707,11 +387,6 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
       padding: const EdgeInsets.only(top: 40),
       child: TextField(
         controller: _inputController,
-        onChanged: (value) {
-          if (!_isActivelyListening) {
-            _committedTranscript = value.trim();
-          }
-        },
         maxLines: null,
         autofocus: true,
         style: GoogleFonts.plusJakartaSans(
@@ -886,8 +561,8 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
                 duration: const Duration(milliseconds: 200),
                 opacity: 1.0,
                 child: Text(
-                  _speechEnabled
-                      ? (_speechStatusMessage ?? 'Tap to speak')
+                  _speech.available
+                      ? (_speech.status ?? 'Tap to speak')
                       : 'Voice unavailable on this device',
                   style: TextStyle(
                     fontSize: 14,
@@ -964,7 +639,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
   }
 
   Widget _buildMicButton(Color primary, bool isDark) {
-    final isDisabled = !_speechEnabled || _isProcessing;
+    final isDisabled = !_speech.available || _isProcessing;
 
     return GestureDetector(
       onTap: isDisabled ? null : _toggleListening,
@@ -976,7 +651,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
           builder: (context, child) {
             final pulse = _micPulseController.value;
             final delayedPulse = (pulse + 0.45) % 1.0;
-            final level = _isActivelyListening ? _audioLevel : 0;
+            final level = _isActivelyListening ? _speech.level : 0;
             final baseButtonSize = 82.0;
             final sizeBoost = level * 16;
 
@@ -1085,7 +760,7 @@ class _NaturalLanguageEntryScreenState extends State<NaturalLanguageEntryScreen>
               final phase =
                   (_micPulseController.value + (index * 0.13)) * 2 * math.pi;
               final wave = (math.sin(phase) + 1) / 2;
-              final liveFactor = _isActivelyListening ? _audioLevel : 0;
+              final liveFactor = _isActivelyListening ? _speech.level : 0;
               final height = 4 + ((wave * 7) + (liveFactor * 7));
               return AnimatedContainer(
                 duration: const Duration(milliseconds: 110),

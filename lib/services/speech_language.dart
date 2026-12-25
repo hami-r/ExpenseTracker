@@ -2,15 +2,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// The language the microphone listens for.
 enum SpeechLanguage {
-  english('English', null),
-  malayalam('മലയാളം', 'ml-IN');
+  english('English', 'EN', null),
+  malayalam('മലയാളം', 'മല', 'ml-IN');
 
   final String label;
+  final String short;
 
   /// Null uses the language of the app.
   final String? tag;
 
-  const SpeechLanguage(this.label, this.tag);
+  const SpeechLanguage(this.label, this.short, this.tag);
 
   static const _key = 'speech_language';
 
